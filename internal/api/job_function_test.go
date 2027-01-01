@@ -1,6 +1,8 @@
 package api
 
 import (
+	"automedia/internal/runtime/jobcenter"
+	"automedia/internal/runtime/orchestrator"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -8,6 +10,7 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -193,4 +196,207 @@ func TestJobFunctionFiltersAndSummaryUseSameHistory(t *testing.T) {
 	tgCount(t, s, "job_history_hidden", 1)
 	tgCount(t, s, "transfer_execution", 0)
 	tgCount(t, s, "acquisition_order", 0)
+}
+
+// Real accepted selection and prewarm jobs share a read-only search purpose
+// even though the persisted kinds differ. The composite ordinary reconcile
+// must not be classified by a misleading payload title or arbitrary key.
+func TestAcceptedGapAndPrewarmJobFunctions(t *testing.T) {
+	s, store := newAuthFixture(t, t.TempDir())
+	defer store.Close(t.Context())
+	jc := jobcenter.New(jobcenter.DefaultConfig())
+	s.orch = orchestrator.New(store, jc, nil, nil, orchestrator.Config{ShadowMode: true})
+	if err := store.Core.Write(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO media_work(id,media_type,primary_tmdb_id,title,updated_at) VALUES('tv:1','tv',1,'fixture','x');
+ INSERT INTO media_episode(id,work_id,season_number,episode_number,air_date) VALUES('ep','tv:1',1,1,'2020-01-01');
+ INSERT INTO subscription(id,work_id,status,created_at,updated_at) VALUES('sub','tv:1','active','x','x');`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c, csrf := authLoginFixture(t, s, "automedia", "automedia", false)
+	post := func(path, body string) string {
+		t.Helper()
+		w := configReq(s, "POST", "/api/v1/"+path, body, c, csrf)
+		var rec struct{ JobID string }
+		if w.Code != 202 || json.Unmarshal(w.Body.Bytes(), &rec) != nil || rec.JobID == "" {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+		return rec.JobID
+	}
+	gapID := post("subscriptions/gaps/refresh", `{"taskIds":["ep"],"requestId":"history-gap-proof"}`)
+	directID := post("subscriptions/sub/prewarm", "")
+	ordinaryID := post("subscriptions/sub/reconcile", "")
+	// Same durable enqueue used by operations/resource.refresh/run. No configured
+	// sources/provider calls in this fixture; only acceptance and local drain.
+	batchID, n, _, err := s.orch.EnqueueManualRefreshReceipt(t.Context(), 5)
+	if err != nil || n != 1 || batchID == "" {
+		t.Fatal(batchID, n, err)
+	}
+	var childID string
+	if e := store.Runtime.ReadDB().QueryRow("SELECT id FROM job_run WHERE job_kind='resource_refresh_item'").Scan(&childID); e != nil {
+		t.Fatal(e)
+	}
+	// Cancellation before reading resources also keeps the original prewarm
+	// purpose. Add this subscription after the batch was accepted.
+	if err := store.Core.Write(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO subscription(id,work_id,status,created_at,updated_at) VALUES('paused-sub','tv:1','active','x','x')")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cancelID := post("subscriptions/paused-sub/prewarm", "")
+	if err := store.Core.Write(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "UPDATE subscription SET status='paused' WHERE id='paused-sub'")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Strong negative controls: prefix without receipt, another receipt's key
+	// without membership, malformed key even with membership, wrong epoch,
+	// bogus payload/source with nonmatching subscription, invalid payload JSON.
+	key := gapRequestKey("history-gap-proof")
+	var created string
+	if e := store.Runtime.ReadDB().QueryRow("SELECT created_at FROM job_run WHERE id=?", gapID).Scan(&created); e != nil {
+		t.Fatal(e)
+	}
+	type fake struct{ id, key, payload, date string }
+	fakes := []fake{
+		{"prefix-only", "gap-refresh:" + strings.Repeat("a", 64), `{"source":"prewarm"}`, created},
+		{"wrong-member", "gap-refresh:" + key, `{"source":"prewarm"}`, created},
+		{"malformed-receipt", "gap-refresh:abc", `{"source":"prewarm"}`, created},
+		{"wrong-epoch", "gap-refresh:" + strings.Repeat("b", 64), `{"source":"prewarm"}`, "wrong-time"},
+		{"fake-direct", "reconcile:other", `{"source":"prewarm","subscription_id":"sub"}`, created},
+		{"broken-json", "reconcile:sub", "not json", created},
+		{"explicit-order", "reconcile:sub", `{"source":"prewarm","subscription_id":"sub","order_id":"some-order"}`, created},
+	}
+	if err := store.Runtime.Write(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		for _, f := range fakes {
+			if _, e := tx.ExecContext(ctx, `INSERT INTO job_run(id,job_kind,status,dedupe_key,payload_json,created_at,updated_at)VALUES(?,'subscription_reconcile','failed',?,?,?,?)`, f.id, f.key, f.payload, f.date, f.date); e != nil {
+				return e
+			}
+		}
+		_, e := tx.ExecContext(ctx, `INSERT INTO gap_refresh_receipt(request_key,fingerprint,accepted_count,job_ids_json,created_at) VALUES('abc',?,1,'["malformed-receipt"]',?),(?, ?,1,'["wrong-epoch"]',?)`,
+			strings.Repeat("a", 64), created, strings.Repeat("b", 64), strings.Repeat("b", 64), created)
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string, v any) {
+		t.Helper()
+		r := configReq(s, "GET", "/api/v1/"+path, "", c, "")
+		if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), v) != nil {
+			t.Fatalf("%s: %d %s", path, r.Code, r.Body.String())
+		}
+	}
+	want := map[string]string{gapID: "search", directID: "search", cancelID: "search", batchID: "search", childID: "search", ordinaryID: "system"}
+	for _, f := range fakes {
+		want[f.id] = "system"
+	}
+	type row struct{ ID, Function, State string }
+	verify := func() {
+		t.Helper()
+		var summary struct{ Functions map[string]map[string]int }
+		get("jobs/summary", &summary)
+		statuses := map[string]map[string]int{"search": {}, "system": {}}
+		for _, group := range []string{"search", "system"} {
+			q := url.Values{"function": {group}, "limit": {"1"}}
+			seen := map[string]bool{}
+			for i := 0; ; i++ {
+				if i > len(want) {
+					t.Fatal("nonterminating cursor")
+				}
+				var page struct {
+					Items      []row
+					NextCursor *string
+				}
+				get("jobs?"+q.Encode(), &page)
+				for _, item := range page.Items {
+					if item.Function != group || want[item.ID] != group || seen[item.ID] {
+						t.Fatal("wrong/duplicate category", group, item)
+					}
+					seen[item.ID] = true
+					statuses[group][item.State]++
+				}
+				if page.NextCursor == nil {
+					break
+				}
+				q.Set("cursor", *page.NextCursor)
+			}
+			for id, fn := range want {
+				if fn != group {
+					continue
+				}
+				if !seen[id] {
+					t.Fatal("missing category", group, id)
+				}
+				var detail row
+				get("jobs/"+url.PathEscape(id), &detail)
+				if detail.Function != group {
+					t.Fatal("detail category", detail, group)
+				}
+			}
+			for st, count := range statuses[group] {
+				if summary.Functions[group][st] != count {
+					t.Fatal("wrong summary", group, st, summary)
+				}
+			}
+		}
+		var track struct{ Items []row }
+		get("jobs/track?ids="+url.QueryEscape(gapID+","+childID+","+ordinaryID), &track)
+		if len(track.Items) != 3 {
+			t.Fatal(track)
+		}
+		for _, item := range track.Items {
+			if item.Function != want[item.ID] {
+				t.Fatal("track category", item)
+			}
+		}
+	}
+	count := func() int {
+		var n int
+		if e := store.Runtime.ReadDB().QueryRow("SELECT COUNT(*) FROM job_run").Scan(&n); e != nil {
+			t.Fatal(e)
+		}
+		return n
+	}
+	snapshot := func() string {
+		t.Helper()
+		var jobs, receipts string
+		db := store.Runtime.ReadDB()
+		if err := db.QueryRow(`SELECT json_group_array(json_array(id,job_kind,dedupe_key,payload_json,status,updated_at,attempt,lease_owner,last_error))
+			FROM (SELECT * FROM job_run ORDER BY id)`).Scan(&jobs); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.QueryRow(`SELECT json_group_array(json_array(request_key,fingerprint,accepted_count,job_ids_json,created_at))
+			FROM (SELECT * FROM gap_refresh_receipt ORDER BY request_key)`).Scan(&receipts); err != nil {
+			t.Fatal(err)
+		}
+		return jobs + receipts
+	}
+	before := count()
+	queued := snapshot()
+	verify() // Accepted, no worker has been started.
+	if snapshot() != queued {
+		t.Fatal("read modified queued jobs or their receipts")
+	}
+	jc.Start(1, 1)
+	if err := jc.Drain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	terminal := snapshot()
+	verify() // After payload transitions and real history completion.
+	if snapshot() != terminal {
+		t.Fatal("read modified completed jobs or their receipts")
+	}
+	var cancelled string
+	if err := store.Runtime.ReadDB().QueryRow("SELECT status FROM job_run WHERE id=?", cancelID).Scan(&cancelled); err != nil || cancelled != "cancelled" {
+		t.Fatal("cancel fixture did not take tested path", cancelled, err)
+	}
+	if count() != before {
+		t.Fatal("history filters enqueued new work")
+	}
+	tgCount(t, s, "acquisition_order", 0)
+	tgCount(t, s, "transfer_execution", 0)
+	tgCount(t, s, "gap_refresh_receipt", 3)
 }

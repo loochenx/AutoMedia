@@ -1435,7 +1435,7 @@ func (s *Server) handleV6JobsSummary(w http.ResponseWriter, r *http.Request) {
 		jobReadError(w)
 		return
 	}
-	rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(), `SELECT job_kind, status, COUNT(*) FROM job_run WHERE `+visibleJobHistory+` GROUP BY job_kind, status`)
+	rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(), `SELECT job_kind, status, `+reconcileSearchSQL+` AS reconcile_search, COUNT(*) FROM job_run WHERE `+visibleJobHistory+` GROUP BY job_kind, status, reconcile_search`)
 	if err != nil {
 		jobReadError(w)
 		return
@@ -1444,12 +1444,13 @@ func (s *Server) handleV6JobsSummary(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var kind, st string
 		var n int
-		if err := rows.Scan(&kind, &st, &n); err != nil {
+		var reconcileSearch bool
+		if err := rows.Scan(&kind, &st, &reconcileSearch, &n); err != nil {
 			jobReadError(w)
 			return
 		}
 		counts[st] += n
-		functions[jobFunction(kind)][st] += n
+		functions[jobFunction(kind, reconcileSearch)][st] += n
 	}
 	if rows.Err() != nil {
 		jobReadError(w)
@@ -1464,7 +1465,7 @@ func (s *Server) handleV6JobsSummary(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, 200, map[string]any{"counts": counts, "functions": functions, "clearableCount": counts["succeeded"] + counts["cancelled"], "clearableFailedCount": counts["failed"], "decisionInbox": true, "decisionDeepLinks": true})
 }
 
-func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt string) map[string]any {
+func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt string, reconcileSearch bool) map[string]any {
 	var payload map[string]any
 	_ = json.Unmarshal([]byte(payloadJSON), &payload)
 
@@ -1587,7 +1588,7 @@ func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, upd
 	return map[string]any{
 		"id":        id,
 		"module":    module,
-		"function":  jobFunction(kind),
+		"function":  jobFunction(kind, reconcileSearch),
 		"kind":      kind,
 		"title":     title,
 		"state":     status,
