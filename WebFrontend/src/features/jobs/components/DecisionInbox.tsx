@@ -14,6 +14,7 @@ const kinds: Record<Decision["kind"], string> = { media: "媒体任务", job: "�
 
 const issues: Record<string, string> = {
   source_choice: "需要选择本集的下载来源",
+  local_strm_conflict: "STRM 目标已有文件或目录未核实，未提交转存",
   episode_mapping: "季集编号待核对",
   original_transfer: transferReviewLabels.unknown.reason,
   ownership: "文件归属待确认",

@@ -98,6 +98,11 @@ func TestAutoChaseEndToEndDeliveryAndShadowGuard(t *testing.T) {
 	ctx := context.Background()
 	tmpDir := t.TempDir()
 	strmRoot := filepath.Join(tmpDir, "media")
+	// A configured mounted library must already be present; the executor
+	// cannot recreate a detached mount on the host.
+	if err := os.Mkdir(strmRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
 	keyPath := filepath.Join(tmpDir, "strm-sign.key")
 	signingKey := []byte("0123456789abcdef0123456789abcdef")
 	if err := os.WriteFile(keyPath, signingKey, 0o600); err != nil {

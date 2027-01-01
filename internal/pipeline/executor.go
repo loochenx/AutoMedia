@@ -173,7 +173,7 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		if name == "" || path.Base(name) != name || name == "." || name == ".." || path.Clean(target.FormalDirPath) != target.FormalDirPath {
 			return res, pathmap.ErrOutsideRoot
 		}
-		if _, err := e.paths.DeliverySTRM(path.Join(target.FormalDirPath, name+".mkv"), target.LocalFolderTMDB); err != nil {
+		if err := e.checkLocalDestination(target); err != nil {
 			return res, err
 		}
 	}
@@ -286,10 +286,23 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 			if err := validate(c, target); err != nil {
 				return err
 			}
+			if err := e.checkLocalDestination(target); err != nil {
+				return err
+			}
 		}
 		var aErr error
 		acquireReq := storage.AcquireRequest{
-			BeforeReceive: req.BeforeReceive, Mode: req.Mode, SourceURL: req.SourceURL, AccessCode: req.AccessCode, TargetDirID: isolatedDirID, IdempotencyID: req.IdempotencyKey,
+			BeforeReceive: func(c context.Context) error {
+				for _, target := range req.Targets {
+					if err := e.checkLocalDestination(target); err != nil {
+						return err
+					}
+				}
+				if req.BeforeReceive != nil {
+					return req.BeforeReceive(c)
+				}
+				return nil
+			}, Mode: req.Mode, SourceURL: req.SourceURL, AccessCode: req.AccessCode, TargetDirID: isolatedDirID, IdempotencyID: req.IdempotencyKey,
 		}
 		exact, err := needsSelection(c)
 		if err != nil {
@@ -321,14 +334,14 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		if !enteredAcquire && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
 			err = fmt.Errorf("%w: %w", pan115.ErrSharePreflight, err)
 		}
-		if errors.Is(err, pan115.ErrSharePreflight) || errors.Is(err, ErrTargetScopeChanged) || errors.Is(err, storage.ErrShareSelectionUnproven) {
+		if errors.Is(err, pan115.ErrSharePreflight) || errors.Is(err, ErrTargetScopeChanged) || errors.Is(err, storage.ErrShareSelectionUnproven) || (!enteredAcquire && errors.Is(err, strm.ErrDestinationConflict)) {
 			// No receive was sent. The isolated directory belongs to this intent.
 			e.markState(ctx, req.TransferID, TransferCancelled, err.Error())
 			res.TransferState = TransferCancelled
 			cleanupTemp()
 			return res, err
 		}
-		if errors.Is(err, pan115.ErrReceiveUnknown) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		if errors.Is(err, pan115.ErrReceiveUnknown) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || (enteredAcquire && errors.Is(err, strm.ErrDestinationConflict)) {
 			// Ambiguous timeout -> enter UNKNOWN_REMOTE manual reconciliation instead of blind retry.
 			e.markState(ctx, req.TransferID, TransferUnknownRemote, err.Error())
 			res.TransferState = TransferUnknownRemote
@@ -400,6 +413,18 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 	return e.completeBatch(ctx, req, res, cleanupTemp)
 }
 
+// STRM basename does not depend on which video extension a selected file uses.
+// ReplaceRemoteID is not proof of ownership of an existing local STRM. The
+// current write gate cannot authenticate an existing local replacement, so
+// fail closed rather than treating a wash flag as local overwrite permission.
+func (e *Executor) checkLocalDestination(target EpisodeOrderTarget) error {
+	local, err := e.paths.DeliverySTRM(path.Join(target.FormalDirPath, target.FormalFilenameBase+".mkv"), target.LocalFolderTMDB)
+	if err != nil {
+		return err
+	}
+	return strm.CheckDestination(e.paths.STRMRoot(), local)
+}
+
 func (e *Executor) deliverFiles(ctx context.Context, req BatchExecutionRequest, res BatchExecutionResult, files []storage.RemoteFile, pri pan115.Priority, validate func(context.Context, EpisodeOrderTarget) error) (BatchExecutionResult, error) {
 	// Prefer largest video file when a single pack contains multiple versions of the same episode.
 	sortedFiles := make([]storage.RemoteFile, len(files))
@@ -468,6 +493,9 @@ func (e *Executor) deliverFiles(ctx context.Context, req BatchExecutionRequest, 
 		if err != nil {
 			return res, err
 		}
+		if err := strm.CheckDestination(e.paths.STRMRoot(), localSTRM); err != nil {
+			return res, err
+		}
 		var playURL string
 		if req.STRMURLBuilder != nil {
 			playURL, err = req.STRMURLBuilder(formalCloudPath, f)
@@ -498,10 +526,16 @@ func (e *Executor) deliverFiles(ctx context.Context, req BatchExecutionRequest, 
 			if err := validate(c, target); err != nil {
 				return err
 			}
+			if err := strm.CheckDestination(e.paths.STRMRoot(), localSTRM); err != nil {
+				return err
+			}
 			if req.BeforeMove != nil {
 				if err := req.BeforeMove(c); err != nil {
 					return err
 				}
+			}
+			if err := strm.CheckDestination(e.paths.STRMRoot(), localSTRM); err != nil {
+				return err
 			}
 			return e.storage.MoveAndRename(c, f.RemoteID, formalDirID, newName)
 		})
@@ -513,7 +547,7 @@ func (e *Executor) deliverFiles(ctx context.Context, req BatchExecutionRequest, 
 		if err := validate(ctx, target); err != nil {
 			return res, err
 		}
-		digest, err := strm.WriteWithDigest(localSTRM, playURL)
+		digest, err := strm.WriteNewWithDigest(e.paths.STRMRoot(), localSTRM, playURL)
 		if err != nil {
 			return res, err
 		}

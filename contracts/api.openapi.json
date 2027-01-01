@@ -14655,6 +14655,10 @@
             "title": "deleteSupported",
             "type": "boolean"
           },
+          "protectedTotal": {
+            "title": "protectedTotal",
+            "type": "integer"
+          },
           "state": {
             "enum": [
               "complete",

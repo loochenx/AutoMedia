@@ -14,7 +14,8 @@ export function StrmOrphanDialog({ onClose }: { onClose: () => void }) {
     {preview.error && <ErrorState error={preview.error} />}
     {data && <>
       {data.state !== "complete" && <p role="status">目录尚未核实，请先扫描媒体目录。</p>}
-      {data.state === "complete" && !data.items.length && <Empty>本次盘点未发现未登记的 STRM。</Empty>}
+      {(data.protectedTotal ?? 0) > 0 && <p role="status">{data.protectedTotal} 个文件有历史交付凭证，当前归属未核实，已保护。</p>}
+      {data.state === "complete" && !data.items.length && <Empty>本次盘点未发现可列为孤儿的 STRM。</Empty>}
       {!!data.items.length && <>
         <p>这些文件在本地，但未登记。仅供核对，不会删除。</p>
         <ul>{data.items.map(item => <li className="break-all" key={item.path}>{item.path}</li>)}</ul>

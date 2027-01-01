@@ -62,12 +62,13 @@ describe("STRM 维护入口", () => {
   it("已观察的未登记文件只读展示，不提供删除", async () => {
     const calls = stubFetch({
       "/api/v1/operations": { items: [] },
-      "/api/v1/system/strm/orphans": {state:"complete",total:1,truncated:false,deleteSupported:false,
+      "/api/v1/system/strm/orphans": {state:"complete",total:1,protectedTotal:2,truncated:false,deleteSupported:false,
         items: [{path:"/media/剧集/别人的.strm",cloudPath:"",reason:"unregistered",detectedAt:"2027-01-01T00:00:00Z"}]},
     });
     wrap(<MaintenancePage />, "/maintenance");
     fireEvent.click(await screen.findByRole("button", { name: /^STRM 孤儿清单$/ }));
     expect(await screen.findByText("/media/剧集/别人的.strm")).toBeInTheDocument();
+    expect(screen.getByText("2 个文件有历史交付凭证，当前归属未核实，已保护。")).toBeInTheDocument();
     expect(screen.queryByRole("button",{name:/删除/})).toBeNull();
     expect(calls.some(c=>c.path.endsWith("orphans/delete"))).toBe(false);
   });

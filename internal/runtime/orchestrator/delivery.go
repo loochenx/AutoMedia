@@ -17,6 +17,7 @@ import (
 	"automedia/internal/adapter/pan115"
 	"automedia/internal/adapter/pansou"
 	"automedia/internal/adapter/storage"
+	"automedia/internal/adapter/strm"
 	"automedia/internal/identity"
 	"automedia/internal/pipeline"
 	"automedia/internal/proxy"
@@ -688,6 +689,19 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 				}
 				break
 			}
+			if errors.Is(err, strm.ErrDestinationConflict) {
+				// The local preflight failed before starting a transfer (or the
+				// provider confirmed no receive was sent). Do not fan out to other
+				// candidates. A late collision is handled by unknown_remote above.
+				lastFailure = strm.ErrDestinationConflict
+				for ep, ord := range orderIDs {
+					if !deliveredSet[ep] {
+						o.finishOrder(context.Background(), ord, ep, "waiting_user", "local_strm_conflict", "STRM 目标已有文件或目录未核实，未提交转存，请检查媒体目录")
+						reviewSet[ep] = true
+					}
+				}
+				break
+			}
 			if errors.Is(err, pan115.ErrSharePreflight) {
 				lastFailure = pan115.ErrSharePreflight
 				for ep, ord := range orderIDs {
@@ -871,28 +885,6 @@ func buildFormalBaseName(title string, year int, mediaType string, season, episo
 		parts = append(parts, fmt.Sprintf("S%02dE%02d", season, episode), fmt.Sprintf("第%d集", episode))
 	}
 	return strings.Join(parts, ".")
-}
-
-func (o *Orchestrator) persistDeliveredAsset(ctx context.Context, workID, transferID, accountBinding string, del pipeline.DeliveredEpisode) error {
-	now := time.Now().UTC().Format(time.RFC3339)
-	assetID := newJobID("ast")
-	metaBytes, _ := json.Marshal(map[string]string{"pickcode": del.Pickcode, "transfer_id": transferID, "order_id": del.OrderID, "delivery_account_binding": accountBinding})
-	return o.store.Core.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(wctx, `
-			INSERT INTO media_asset (
-				id, work_id, episode_id, provider, remote_id, remote_path,
-				provider_meta_json, file_size_bytes, strm_path, status, created_at, updated_at
-			) VALUES (?, ?, ?, 'pan115', ?, ?, ?, ?, ?, 'active', ?, ?)
-		`, assetID, workID, del.CanonicalEpisodeID, del.RemoteID, del.FormalCloudPath,
-			string(metaBytes), del.SizeBytes, del.LocalSTRMPath, now, now)
-		if err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(wctx, `INSERT INTO asset_delivery_receipt
-        (asset_id,work_id,episode_id,order_id,transfer_id,provider,account_binding,remote_id,remote_path,strm_path,strm_digest,created_at)
-        VALUES(?,?,?,?,?,'pan115',?,?,?,?,?,?)`, assetID, workID, del.CanonicalEpisodeID, del.OrderID, transferID, accountBinding, del.RemoteID, del.FormalCloudPath, del.LocalSTRMPath, del.STRMDigest, now)
-		return err
-	})
 }
 
 func (o *Orchestrator) finishOrder(ctx context.Context, orderID, epID, status, failCode, summary string) {

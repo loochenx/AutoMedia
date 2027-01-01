@@ -49,6 +49,7 @@ func (q scopedCatalog) QueryRowContext(ctx context.Context, s string, args ...an
 type orphanPreview struct {
 	Items           []map[string]any `json:"items"`
 	Total           int              `json:"total"`
+	ProtectedTotal  int              `json:"protectedTotal,omitempty"`
 	State           string           `json:"state"`
 	DeleteSupported bool             `json:"deleteSupported"`
 	Truncated       bool             `json:"truncated"`
@@ -64,17 +65,24 @@ func (s *Server) orphanPreview(ctx context.Context) (orphanPreview, error) {
 	// Older paths may contain redundant '.' components. Do not call normalized
 	// aliases or previously recycled/replaced assets unowned.
 	protected := map[string]bool{}
-	reg, err := s.store.Core.ReadDB().QueryContext(ctx, "SELECT strm_path FROM media_asset WHERE strm_path!=''")
+	registered := map[string]bool{}
+	reg, err := s.store.Core.ReadDB().QueryContext(ctx, `SELECT strm_path,1 FROM media_asset WHERE strm_path!=''
+ UNION ALL SELECT strm_path,0 FROM asset_delivery_receipt WHERE strm_path!=''`)
 	if err != nil {
 		return out, err
 	}
 	for reg.Next() {
 		var p string
-		if err = reg.Scan(&p); err != nil {
+		var current bool
+		if err = reg.Scan(&p, &current); err != nil {
 			reg.Close()
 			return out, err
 		}
-		protected[filepath.Clean(p)] = true
+		p = filepath.Clean(p)
+		protected[p] = true
+		if current {
+			registered[p] = true
+		}
 		if len(protected) > scanLimit {
 			reg.Close()
 			out.State = "unverified"
@@ -109,6 +117,7 @@ func (s *Server) orphanPreview(ctx context.Context) (orphanPreview, error) {
 			continue
 		}
 		aliases := map[string]bool{}
+		registeredAliases := map[string]bool{}
 		for p := range protected {
 			if !inRoot(r.Path, p, false) {
 				continue
@@ -117,6 +126,9 @@ func (s *Server) orphanPreview(ctx context.Context) (orphanPreview, error) {
 			resolved, e := filepath.EvalSymlinks(p)
 			if e == nil && inRoot(orig, resolved, false) {
 				aliases[resolved] = true
+				if registered[p] {
+					registeredAliases[resolved] = true
+				}
 			}
 		}
 		rows, err := s.store.Core.ReadDB().QueryContext(ctx, `SELECT path,size,modified FROM inventory_file WHERE scan_id=? AND lower(substr(path,-5))='.strm' ORDER BY path`, ev.Complete.ID)
@@ -132,7 +144,17 @@ func (s *Server) orphanPreview(ctx context.Context) (orphanPreview, error) {
 				dir.Close()
 				return out, err
 			}
-			if !inRoot(r.Path, p, false) || protected[p] || seen[p] {
+			if !inRoot(r.Path, p, false) || seen[p] {
+				continue
+			}
+			if protected[p] {
+				// A retained receipt protects the pathname even if no
+				// current asset claims it. The old receipt does not prove
+				// the present bytes are still the delivered ones.
+				if !registered[p] {
+					out.ProtectedTotal++
+				}
+				seen[p] = true
 				continue
 			}
 			rel, err := filepath.Rel(r.Path, p)
@@ -150,7 +172,14 @@ func (s *Server) orphanPreview(ctx context.Context) (orphanPreview, error) {
 				continue
 			}
 			st, ok := info.Sys().(*syscall.Stat_t)
-			if !ok || st.Nlink > 1 || aliases[candidate] {
+			if aliases[candidate] {
+				if !registeredAliases[candidate] {
+					out.ProtectedTotal++
+				}
+				seen[p] = true
+				continue
+			}
+			if !ok || st.Nlink > 1 {
 				continue
 			}
 			if len(out.Items) < 500 {

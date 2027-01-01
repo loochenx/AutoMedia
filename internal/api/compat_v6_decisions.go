@@ -460,7 +460,7 @@ func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, r *http.Request) {
 				}
 				var transferReview any
 				bucket := "episode"
-				if stage == "transfer" || strings.Contains(failCode, "transfer") {
+				if failCode != "local_strm_conflict" && (stage == "transfer" || strings.Contains(failCode, "transfer")) {
 					bucket = "transfer"
 					transferReview = "files"
 				}
@@ -496,7 +496,12 @@ func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, r *http.Request) {
 						reason = "获取失败，需要人工处理或重试"
 					}
 				}
-				if kind == "media" {
+				if failCode == "local_strm_conflict" {
+					// Keep the canonical media: task ID used by the
+					// subscription/gaps deep links. This is a local-file
+					// issue, never a source selection decision.
+					reason = failCode
+				} else if kind == "media" {
 					reason = "source_choice"
 				}
 				item := map[string]any{

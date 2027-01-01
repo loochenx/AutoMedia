@@ -8481,6 +8481,8 @@ export interface components {
             items: components["schemas"]["StrmOrphanItem"][];
             /** deleteSupported */
             deleteSupported?: boolean;
+            /** protectedTotal */
+            protectedTotal?: number;
             /**
              * state
              * @enum {string}
