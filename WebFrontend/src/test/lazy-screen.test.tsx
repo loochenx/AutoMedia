@@ -1,4 +1,4 @@
-import { Component, type ReactNode, StrictMode, Suspense } from "react";
+import { Component, type ReactNode, StrictMode, Suspense, useEffect } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { lazyScreen } from "@/app/lazyScreen";
@@ -169,4 +169,55 @@ it("真正的业务渲染异常和样式 preload 失败均不调用备用执行 
     expect(await screen.findByText("页面样式未能加载")).toBeInTheDocument();
     expect(alternate).not.toHaveBeenCalled();
   } finally {log.mockRestore();}
+});
+
+it.each([true,false])("备用脚本悬挂时离开并返回，当前实例自动接收结果且同一文档绝不重试第二次（成功=%s）",async succeeds=>{
+  const original=vi.fn<()=>Promise<({name}:{name:string})=>ReactNode>>().mockRejectedValue(network());
+  const nonce=vi.fn(()=> "unique-fixture-url");
+  const onMount=vi.fn(), action=vi.fn();
+  function Ready({name}:{name:string}){
+    useEffect(()=>{onMount(name);},[name]);
+    return <><h1>{name}</h1><button onClick={action}>执行业务</button></>;
+  }
+  let finish!:()=>void;
+  const alternate=vi.fn(()=> {
+    nonce();
+    return new Promise<typeof Ready>((resolve,reject)=>{
+      finish=()=>succeeds?resolve(Ready):reject(network());
+    });
+  });
+  const Page=lazyScreen(original,undefined,alternate);
+  const view=(show:boolean)=><Suspense fallback="加载中">{show?<Page name="原更新页面"/>:<p>其他路由</p>}</Suspense>;
+  const root=render(view(true));
+  fireEvent.click(await screen.findByRole("button",{name:"重试加载"}));
+  expect(screen.getByRole("button",{name:"正在重试…"})).toBeDisabled();
+  root.rerender(view(false));
+  expect(screen.getByText("其他路由")).toBeInTheDocument();
+  root.rerender(view(true));
+  const busy=await screen.findByRole("button",{name:"正在重试…"});
+  expect(busy).toBeDisabled();
+  expect(screen.queryByRole("button",{name:"重试加载"})).toBeNull();
+  fireEvent.click(busy);
+  expect(alternate).toHaveBeenCalledTimes(1);
+  expect(nonce).toHaveBeenCalledTimes(1);
+  expect(onMount).not.toHaveBeenCalled();
+  await act(async()=>{finish();});
+  if(succeeds){
+    expect(await screen.findByRole("heading",{name:"原更新页面"})).toBeInTheDocument();
+    expect(onMount).toHaveBeenCalledTimes(1);
+  } else {
+    expect(await screen.findByRole("button",{name:"刷新当前页"})).toBeInTheDocument();
+    expect(onMount).not.toHaveBeenCalled();
+  }
+  expect(screen.queryByRole("button",{name:"重试加载"})).toBeNull();
+  expect(action).not.toHaveBeenCalled();
+  root.rerender(view(false));
+  root.rerender(view(true));
+  if(succeeds) expect(await screen.findByRole("heading",{name:"原更新页面"})).toBeInTheDocument();
+  else expect(await screen.findByRole("button",{name:"刷新当前页"})).toBeInTheDocument();
+  expect(screen.queryByRole("button",{name:"重试加载"})).toBeNull();
+  expect(original).toHaveBeenCalledTimes(1);
+  expect(alternate).toHaveBeenCalledTimes(1);
+  expect(nonce).toHaveBeenCalledTimes(1);
+  expect(action).not.toHaveBeenCalled();
 });

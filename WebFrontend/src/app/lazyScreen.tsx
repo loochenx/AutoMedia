@@ -1,5 +1,5 @@
 import { Button } from "@/components/ui/button";
-import { createElement, type FunctionComponent, lazy, useState } from "react";
+import { createElement, type FunctionComponent, lazy, useSyncExternalStore } from "react";
 
 // Vite records a CSS dependency as seen *before* loading it. A second import
 // can skip the broken stylesheet and appear successful, so never retry it.
@@ -37,9 +37,23 @@ function RefreshScreen({ style = false }: { style?: boolean }) {
 
 export function lazyScreen<F extends FunctionComponent<never>>(load: () => Promise<F>, sharedStyle?: string, retryLoad?: () => Promise<F>) {
   type Props = Parameters<F> extends [] ? object : NonNullable<Parameters<F>[0]>;
-  let recovered: FunctionComponent<Props> | null = null;
-  let inFlight: Promise<void> | null = null;
-  let alternateFailure: { error: unknown } | null = null;
+  // Recovery belongs to the lazy module, not an individual mounted screen.
+  // An in-flight retry remains in-flight after leaving and returning, and its
+  // terminal outcome must be published to every current mount.
+  type State = { status: "idle" | "loading" } |
+    { status: "ready"; component: FunctionComponent<Props> } |
+    { status: "failed"; error: unknown };
+  let state: State = {status:"idle"};
+  const listeners = new Set<() => void>();
+  const getSnapshot = () => state;
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  };
+  const publish = (next: State) => {
+    state = next;
+    for (const listener of [...listeners]) listener();
+  };
   const styleBlocked = () => sharedStyle !== undefined && failedStyles.has(sharedStyle);
   const StyleRecovery = () => <RefreshScreen style />;
   async function loadOneScreen(retrying: boolean): Promise<FunctionComponent<Props>> {
@@ -71,33 +85,28 @@ export function lazyScreen<F extends FunctionComponent<never>>(load: () => Promi
     });
   }
   function retryImport() {
-    if (alternateFailure) return Promise.reject(alternateFailure.error);
-    return inFlight ??= loadScreen(true).then(screen => { recovered = screen; }, error => {
-      // An alternate executable URL is attempted at most once per document,
-      // even if a user navigates away and back while it is failing.
-      if (retryLoad) alternateFailure = {error};
-      throw error;
-    }).finally(() => { inFlight = null; });
+    // Atomically claim the one retry before constructing a URL or starting any
+    // work. Neither a stale DOM click nor multiple Recovery mounts can reopen
+    // a pending, recovered, or permanently failed request.
+    if (state.status !== "idle") return;
+    publish({status:"loading"});
+    void loadScreen(true).then(
+      component => publish({status:"ready",component}),
+      error => publish({status:"failed",error}),
+    );
   }
 
   function Recovery(props: Props) {
-    const [state, setState] = useState<"idle" | "loading" | "failed" | "ready" | { error: unknown }>("idle");
-    if (typeof state === "object") throw state.error;
-    if (recovered) return createElement(recovered, props);
-    if (alternateFailure && !isModuleFetchFailure(alternateFailure.error)) throw alternateFailure.error;
-    if (alternateFailure) return <RefreshScreen />;
+    const current = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+    if (current.status === "ready") return createElement(current.component, props);
+    if (current.status === "failed") {
+      if (!isModuleFetchFailure(current.error)) throw current.error;
+      return <RefreshScreen />;
+    }
     if (styleBlocked()) return <StyleRecovery />;
-    if (state === "failed") return <RefreshScreen />;
-    return <section className="empty" role="alert" aria-busy={state === "loading"}>
+    return <section className="empty" role="alert" aria-busy={current.status === "loading"}>
       <p>页面资源未能加载</p>
-      <Button variant="outline" type="button" disabled={state === "loading"} onClick={() => {
-        // Failed modules can stay cached even after reload (WebKit). Only
-        // explicitly equipped routes have a verified alternate URL. Other
-        // routes retain the regular single in-place attempt.
-        setState("loading");
-        void retryImport().then(() => setState("ready"), error =>
-          setState(isModuleFetchFailure(error) ? "failed" : { error }));
-      }}>{state === "loading" ? "正在重试…" : "重试加载"}</Button>
+      <Button variant="outline" type="button" disabled={current.status === "loading"} onClick={retryImport}>{current.status === "loading" ? "正在重试…" : "重试加载"}</Button>
     </section>;
   }
 
