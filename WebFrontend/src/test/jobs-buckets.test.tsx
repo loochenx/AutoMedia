@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -13,7 +13,7 @@ function response(payload: unknown) {
 }
 
 function mount(summary: Record<string, unknown>, items: unknown[] = [], entry = "/jobs", continuation?: { cursor: string; items: unknown[] }) {
-  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+  const fetchMock = vi.fn<typeof fetch>(async (input) => {
     const path = String(input);
     if (path === "/api/v1/jobs/summary") {
       return response({
@@ -33,7 +33,7 @@ function mount(summary: Record<string, unknown>, items: unknown[] = [], entry = 
   render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[entry]}>
-        <JobsPage />
+        <JobsPage section={entry.split("?")[0] === "/jobs/queue" ? "queue" : undefined} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -56,6 +56,26 @@ afterEach(() => {
 });
 
 describe("任务中心分段", () => {
+  it("全部记录是只读范围，保留功能筛选，不会启动或重试作业", async () => {
+    const fetchMock = mount({ functions: { system: { failed: 1, succeeded: 1 } } }, [],
+      "/jobs/queue?state=done&function=system&history=failed");
+    const scope = within(await screen.findByRole("group", { name: "作业记录范围" }));
+    expect(scope.getByRole("button", { name: "失败记录", pressed: true })).toBeInTheDocument();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/jobs?states=failed&limit=100&disposition=history&function=system", expect.anything()));
+    fetchMock.mockClear();
+
+    fireEvent.click(scope.getByRole("button", { name: "全部记录", pressed: false }));
+    const all = await scope.findByRole("button", { name: "全部记录", pressed: true });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/jobs?states=succeeded,cancelled,failed&limit=100&disposition=history&function=system", expect.anything()));
+    expect(within(screen.getByRole("group", { name: "按功能筛选" }))
+      .getByRole("button", { name: /系统作业/, pressed: true })).toBeInTheDocument();
+    fireEvent.click(all);
+    expect(fetchMock.mock.calls.map(([url, init]) => [String(url).split("?")[0], init?.method ?? "GET"]))
+      .toEqual([["/api/v1/jobs", "GET"]]);
+  });
+
   it("可从游标继续加载，不在队列直接提交转存", async () => {
     const first = { id: "job-1", title: "首批任务", state: "failed", canRetry: true, canResubmit: true };
     const next = { id: "job-2", title: "后一批任务", state: "failed" };

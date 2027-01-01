@@ -28,12 +28,18 @@ test("范围与功能组合筛选，重复点选不重置，刷新与前进后�
   await page.goto("/jobs/queue?state=done");
   const button = (name: string | RegExp) => page.getByRole("button", {name, exact:typeof name === "string"});
   const failed = button("失败记录");
-  const all = button("全部执行");
+  const all = button("全部记录");
   const system = button(/^系统作业/);
   const cards = page.locator(".job-list article");
   await expect(failed).toHaveAttribute("aria-pressed","true");
   await expect(cards).toHaveCount(2);
-  await all.click(); await system.click();
+  await all.click();
+  await expect(all).toHaveAttribute("aria-pressed","true");
+  await expect(cards).toHaveCount(4);
+  const url = new URL(page.url());
+  expect(url.pathname).toBe("/jobs/queue");
+  expect(Object.fromEntries(url.searchParams)).toEqual({state:"done", history:"all"});
+  await system.click();
   await expect(cards).toHaveCount(2);
   await expect(cards).toHaveText([/system/, /system/]);
   const combined = page.url();
@@ -62,11 +68,11 @@ test("范围与功能组合筛选，重复点选不重置，刷新与前进后�
   expect(writes).toEqual([]);
 });
 
-test("旧功能书签仍显示全部执行，切换失败范围保留功能", async ({page}) => {
+test("旧功能书签仍显示全部记录，切换失败范围保留功能", async ({page}) => {
   const {writes} = await jobsFixture(page);
   await page.goto("/jobs/queue?state=done&function=system");
   const oldUrl = page.url();
-  const all = page.getByRole("button",{name:"全部执行",exact:true});
+  const all = page.getByRole("button",{name:"全部记录",exact:true});
   await expect(all).toHaveAttribute("aria-pressed","true");
   await all.click(); await expect(page).toHaveURL(oldUrl);
   await expect(page.locator(".job-list article")).toHaveText([/system succeeded/, /system failed/]);
