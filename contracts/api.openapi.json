@@ -14630,6 +14630,12 @@
           "scanId": {
             "title": "scanId",
             "type": "string"
+          },
+          "itemId": {
+            "type": "string"
+          },
+          "canPreview": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -22841,6 +22847,82 @@
           "changes"
         ],
         "type": "object"
+      },
+      "StrmQuarantineOperation": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "moving",
+              "held",
+              "restoring",
+              "restored",
+              "review",
+              "rejected"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "path",
+          "digest",
+          "expiresAt",
+          "state"
+        ]
+      },
+      "StrmQuarantineRestoreTicket": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "path",
+          "ticket",
+          "expiresAt"
+        ]
+      },
+      "StrmQuarantineHistory": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StrmQuarantineOperation"
+            }
+          },
+          "nextCursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ]
       }
     }
   },
@@ -35252,6 +35334,305 @@
             "description": "Local store unavailable"
           }
         }
+      }
+    },
+    "/api/v1/system/strm/orphans/quarantine": {
+      "get": {
+        "operationId": "orphanQuarantine_list",
+        "responses": {
+          "200": {
+            "description": "Current local operation, not proof of a cloud change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrmQuarantineHistory"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Unverified binding or conflicting state"
+          }
+        },
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/system/strm/orphans/quarantine/preview": {
+      "post": {
+        "operationId": "orphanQuarantine_preview",
+        "responses": {
+          "200": {
+            "description": "Current local operation, not proof of a cloud change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrmQuarantineOperation"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Unverified binding or conflicting state"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "rootId": {
+                    "type": "string"
+                  },
+                  "scanId": {
+                    "type": "string"
+                  },
+                  "itemId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "rootId",
+                  "scanId",
+                  "itemId"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system/strm/orphans/quarantine/{id}/confirm": {
+      "post": {
+        "operationId": "orphanQuarantine_confirm",
+        "responses": {
+          "200": {
+            "description": "Current local operation, not proof of a cloud change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrmQuarantineOperation"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Unverified binding or conflicting state"
+          },
+          "202": {
+            "description": "Current local operation, not proof of a cloud change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrmQuarantineOperation"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "confirm": {
+                    "type": "boolean"
+                  },
+                  "digest": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "confirm",
+                  "digest"
+                ]
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/system/strm/orphans/quarantine/{id}/restore-preview": {
+      "post": {
+        "operationId": "orphanQuarantine_restorePreview",
+        "responses": {
+          "200": {
+            "description": "Current local operation, not proof of a cloud change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrmQuarantineRestoreTicket"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Unverified binding or conflicting state"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "digest": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "digest"
+                ]
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/system/strm/orphans/quarantine/{id}/restore": {
+      "post": {
+        "operationId": "orphanQuarantine_restore",
+        "responses": {
+          "200": {
+            "description": "Current local operation, not proof of a cloud change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrmQuarantineOperation"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Unverified binding or conflicting state"
+          },
+          "202": {
+            "description": "Current local operation, not proof of a cloud change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrmQuarantineOperation"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "confirm": {
+                    "type": "boolean"
+                  },
+                  "digest": {
+                    "type": "string"
+                  },
+                  "ticket": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "confirm",
+                  "digest",
+                  "ticket"
+                ]
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/system/strm/orphans/quarantine/{id}/reconcile": {
+      "post": {
+        "operationId": "orphanQuarantine_reconcile",
+        "responses": {
+          "200": {
+            "description": "Current local operation, not proof of a cloud change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrmQuarantineOperation"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Unverified binding or conflicting state"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "digest": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "digest"
+                ]
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     }
   }

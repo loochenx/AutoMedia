@@ -1,6 +1,7 @@
 package api
 
 import (
+	"automedia/internal/adapter/strm"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -183,7 +184,7 @@ func (s *Server) orphanPreview(ctx context.Context) (orphanPreview, error) {
 				continue
 			}
 			if len(out.Items) < 500 {
-				out.Items = append(out.Items, map[string]any{"path": p, "reason": "unregistered", "cloudPath": "", "detectedAt": ev.Complete.CompletedAt, "rootId": r.ID, "scanId": ev.Complete.ID})
+				out.Items = append(out.Items, map[string]any{"itemId": digestConfig(ev.Complete.ID + "\x00" + p), "canPreview": !s.isShadowMode() && strm.HasDedicatedLease(r.Path), "path": p, "reason": "unregistered", "cloudPath": "", "detectedAt": ev.Complete.CompletedAt, "rootId": r.ID, "scanId": ev.Complete.ID})
 			} else {
 				out.Truncated = true
 			}

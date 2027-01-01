@@ -68,6 +68,7 @@ func (s *Server) registerV6IntegrationRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/player-subscriptions/sessions", s.withV6Auth(s.handleV6PlayerSubscriptionsRevoke))
 
 	// STRM Orphans & Generation
+	s.registerQuarantineRoutes()
 	s.mux.HandleFunc("GET /api/v1/system/strm/orphans", s.withV6Auth(s.handleV6StrmOrphansList))
 	s.mux.HandleFunc("POST /api/v1/system/strm/orphans/delete", s.withV6Auth(s.handleV6StrmOrphansDelete))
 	s.mux.HandleFunc("POST /api/v1/system/strm/generate", s.withV6Auth(s.handleV6Drive115ShadowBlocked("全量生成 STRM")))

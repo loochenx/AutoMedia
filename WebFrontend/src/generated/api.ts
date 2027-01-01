@@ -4150,6 +4150,102 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/strm/orphans/quarantine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["orphanQuarantine_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/strm/orphans/quarantine/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["orphanQuarantine_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/strm/orphans/quarantine/{id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["orphanQuarantine_confirm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/strm/orphans/quarantine/{id}/restore-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["orphanQuarantine_restorePreview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/strm/orphans/quarantine/{id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["orphanQuarantine_restore"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/strm/orphans/quarantine/{id}/reconcile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["orphanQuarantine_reconcile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -8472,6 +8568,8 @@ export interface components {
             rootId?: string;
             /** scanId */
             scanId?: string;
+            itemId?: string;
+            canPreview?: boolean;
         } & {
             [key: string]: unknown;
         };
@@ -10780,6 +10878,24 @@ export interface components {
             /** Format: date-time */
             expiresAt: string;
             previewId: string;
+        };
+        StrmQuarantineOperation: {
+            id: string;
+            path: string;
+            digest: string;
+            expiresAt: number;
+            /** @enum {string} */
+            state: "preview" | "moving" | "held" | "restoring" | "restored" | "review" | "rejected";
+        };
+        StrmQuarantineRestoreTicket: {
+            id: string;
+            path: string;
+            ticket: string;
+            expiresAt: number;
+        };
+        StrmQuarantineHistory: {
+            items: components["schemas"]["StrmQuarantineOperation"][];
+            nextCursor?: string;
         };
     };
     responses: never;
@@ -19310,6 +19426,231 @@ export interface operations {
             };
             /** @description Local store unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    orphanQuarantine_list: {
+        parameters: {
+            query?: {
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current local operation, not proof of a cloud change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StrmQuarantineHistory"];
+                };
+            };
+            /** @description Unverified binding or conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    orphanQuarantine_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    rootId: string;
+                    scanId: string;
+                    itemId: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Current local operation, not proof of a cloud change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StrmQuarantineOperation"];
+                };
+            };
+            /** @description Unverified binding or conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    orphanQuarantine_confirm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    confirm: boolean;
+                    digest: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Current local operation, not proof of a cloud change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StrmQuarantineOperation"];
+                };
+            };
+            /** @description Current local operation, not proof of a cloud change */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StrmQuarantineOperation"];
+                };
+            };
+            /** @description Unverified binding or conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    orphanQuarantine_restorePreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    digest: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Current local operation, not proof of a cloud change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StrmQuarantineRestoreTicket"];
+                };
+            };
+            /** @description Unverified binding or conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    orphanQuarantine_restore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    confirm: boolean;
+                    digest: string;
+                    ticket: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Current local operation, not proof of a cloud change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StrmQuarantineOperation"];
+                };
+            };
+            /** @description Current local operation, not proof of a cloud change */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StrmQuarantineOperation"];
+                };
+            };
+            /** @description Unverified binding or conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    orphanQuarantine_reconcile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    digest: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Current local operation, not proof of a cloud change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StrmQuarantineOperation"];
+                };
+            };
+            /** @description Unverified binding or conflicting state */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
