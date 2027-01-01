@@ -19057,6 +19057,14 @@
       "TempImportGroup": {
         "additionalProperties": true,
         "properties": {
+          "canImport": {
+            "title": "Canimport",
+            "type": "boolean"
+          },
+          "canRetry": {
+            "title": "Canretry",
+            "type": "boolean"
+          },
           "candidates": {
             "items": {
               "$ref": "#/components/schemas/TempImportCandidate"
@@ -19136,6 +19144,14 @@
       "TempImportGroupDetail": {
         "additionalProperties": true,
         "properties": {
+          "canImport": {
+            "title": "Canimport",
+            "type": "boolean"
+          },
+          "canRetry": {
+            "title": "Canretry",
+            "type": "boolean"
+          },
           "candidates": {
             "items": {
               "$ref": "#/components/schemas/TempImportCandidate"
@@ -19202,6 +19218,10 @@
               }
             ]
           },
+          "transferId": {
+            "title": "Transferid",
+            "type": ["string", "null"]
+          },
           "status": {
             "title": "Status",
             "type": "string"
@@ -19218,6 +19238,38 @@
           "files"
         ],
         "title": "TempImportGroupDetail",
+        "type": "object"
+      },
+      "VerifiedImportGroupCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "integer"
+          },
+          "tmdbId": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "season": {
+            "type": "integer"
+          },
+          "episode": {
+            "type": "integer"
+          },
+          "fileId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "tmdbId",
+          "kind",
+          "season",
+          "episode",
+          "fileId"
+        ],
         "type": "object"
       },
       "TempImportGroupImportResult": {
@@ -32722,7 +32774,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ImportGroup"
+                "$ref": "#/components/schemas/VerifiedImportGroupCommand"
               }
             }
           },
@@ -32776,6 +32828,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifiedImportGroupCommand"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "202": {
             "content": {

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("人工入库后处理失败可见且重试沿用原作业", async ({ page }, testInfo) => {
+test("人工入库后处理失败可见且禁止重放已移动文件", async ({ page }, testInfo) => {
   let retried = false;
   const writes: string[] = [];
   const group = {
@@ -38,12 +38,10 @@ test("人工入库后处理失败可见且重试沿用原作业", async ({ page 
   await expect(page.getByRole("link", { name: "查看关联入库作业" })).toHaveAttribute("href", "/jobs/apply-1");
   await expect(page.getByText(/已入库：.*STRM 已生成/)).toBeVisible();
   await expect(page.getByRole("button", { name: "本组入库" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "重试失败项" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "重试未执行项" })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("temp-import-failed.png"), fullPage: true });
-  await page.getByRole("button", { name: "重试失败项" }).click();
-  await expect(page.getByText("暂无项目。", { exact: true })).toBeVisible();
-  expect(writes).toEqual(["/api/v1/temp-import/runs/run-1/groups/group-1/retry"]);
+  expect(writes).toEqual([]);
 });
 
 test("扫描前解释会自动入库的范围，成功后刷新仍打开原扫描", async ({ page }) => {

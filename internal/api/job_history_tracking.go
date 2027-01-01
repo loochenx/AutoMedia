@@ -62,7 +62,7 @@ func (s *Server) readTrackedJob(ctx context.Context, id string, detail bool) (ma
 			item := formatV6JobRow(stored, lane, kind, status, payload, lastErr, created, updated)
 			if detail {
 				var result map[string]any
-				if kind != "pack_scan" && kind != "temp_import_run" && kind != "pack_delivery" {
+				if kind != "pack_scan" && kind != "temp_import_run" && kind != "pack_delivery" && kind != "temp_import_group_action" {
 					_ = json.Unmarshal([]byte(payload), &result)
 				}
 				item["result"] = result

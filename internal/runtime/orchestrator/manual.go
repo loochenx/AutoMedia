@@ -20,6 +20,7 @@ type ManualJob struct {
 	ID, Kind, Key string
 	Input         any
 	ResumeImport  bool
+	Guard         func(context.Context, *sql.Tx) error
 	Run           func(context.Context) (any, error)
 }
 
@@ -30,9 +31,9 @@ func (o *Orchestrator) EnqueueManual(ctx context.Context, jobs ...ManualJob) err
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	err := o.store.Runtime.Write(ctx, func(c context.Context, tx *sql.Tx) error {
 		for _, j := range jobs {
-			if j.Kind == "temp_import_run" {
+			if j.Kind == "temp_import_run" || j.Kind == "temp_import_group_action" {
 				var busy bool
-				if err := tx.QueryRowContext(c, `SELECT EXISTS(SELECT 1 FROM job_run WHERE job_kind='temp_import_run' AND status IN ('queued','running'))`).Scan(&busy); err != nil {
+				if err := tx.QueryRowContext(c, `SELECT EXISTS(SELECT 1 FROM job_run WHERE job_kind IN ('temp_import_run','temp_import_group_action') AND status IN ('queued','running'))`).Scan(&busy); err != nil {
 					return err
 				}
 				if busy {
@@ -45,6 +46,11 @@ func (o *Orchestrator) EnqueueManual(ctx context.Context, jobs ...ManualJob) err
 						return err
 					}
 					continue
+				}
+			}
+			if j.Guard != nil {
+				if err := j.Guard(c, tx); err != nil {
+					return err
 				}
 			}
 			raw, err := json.Marshal(j.Input)

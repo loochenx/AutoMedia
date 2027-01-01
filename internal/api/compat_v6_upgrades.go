@@ -94,6 +94,10 @@ func (s *Server) registerV6UpgradeAndStorageRoutes() {
 	s.mux.HandleFunc("POST /api/v1/temp-import/runs", s.withV6Auth(s.handleV6TempImportStart))
 	s.mux.HandleFunc("GET /api/v1/temp-import/runs/{run_id}", s.withV6Auth(s.handleV6TempImportRunDetail))
 	s.mux.HandleFunc("GET /api/v1/temp-import/runs/{run_id}/groups", s.withV6Auth(s.handleV6TempImportRunGroups))
+	s.mux.HandleFunc("GET /api/v1/temp-import/runs/{run_id}/groups/{group_id}", s.withV6Auth(s.handleImportGroupDetail))
+	s.mux.HandleFunc("POST /api/v1/temp-import/runs/{run_id}/groups/{group_id}/import", s.withV6Auth(s.handleImportGroupSubmit))
+	s.mux.HandleFunc("POST /api/v1/temp-import/runs/{run_id}/groups/{group_id}/retry", s.withV6Auth(s.handleImportGroupRetry))
+
 }
 
 func (s *Server) handleV6UpgradeCapabilities(w http.ResponseWriter, _ *http.Request) {

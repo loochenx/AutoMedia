@@ -9520,6 +9520,10 @@ export interface components {
         };
         /** TempImportGroup */
         TempImportGroup: {
+            /** Canimport */
+            canImport?: boolean;
+            /** Canretry */
+            canRetry?: boolean;
             /** Candidates */
             candidates: components["schemas"]["TempImportCandidate"][];
             /** Filecount */
@@ -9544,6 +9548,10 @@ export interface components {
         };
         /** TempImportGroupDetail */
         TempImportGroupDetail: {
+            /** Canimport */
+            canImport?: boolean;
+            /** Canretry */
+            canRetry?: boolean;
             /** Candidates */
             candidates: components["schemas"]["TempImportCandidate"][];
             /** Filecount */
@@ -9563,10 +9571,20 @@ export interface components {
             /** Revision */
             revision: number;
             selection?: components["schemas"]["TempImportSelection"] | null;
+            /** Transferid */
+            transferId?: string | null;
             /** Status */
             status: string;
         } & {
             [key: string]: unknown;
+        };
+        VerifiedImportGroupCommand: {
+            revision: number;
+            tmdbId: number;
+            kind: string;
+            season: number;
+            episode: number;
+            fileId: string;
         };
         /** TempImportGroupImportResult */
         TempImportGroupImportResult: {
@@ -17460,7 +17478,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ImportGroup"];
+                "application/json": components["schemas"]["VerifiedImportGroupCommand"];
             };
         };
         responses: {
@@ -17494,7 +17512,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VerifiedImportGroupCommand"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             202: {

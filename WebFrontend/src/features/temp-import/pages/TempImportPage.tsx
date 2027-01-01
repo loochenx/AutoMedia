@@ -4,7 +4,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, post } from "../../../api";
-import { useUnsavedChanges } from "../../../app/navigation/NavigationContext";
 import { useActionFeedback, useVisiblePollInterval } from "../../../hooks";
 import { ActionNotice, Dialog, ErrorState, Loading, OffsetPager, PageHeader, SegmentedFilter } from "../../../shared/ui";
 import type { TempImportGroupPage as Page, TempImportRunView as Summary } from "../../../types";
@@ -13,8 +12,6 @@ import { decisionHref, useDecisionLinks } from "../../jobs/decisionInbox";
 import { GroupEditor } from "../components/GroupEditor";
 import {
   groupActionLabel,
-  type GroupConflict,
-  type GroupDraft,
   hasLiveWork,
   type HistoricalPreview,
   previousPreviewId,
@@ -66,19 +63,6 @@ export function TempImportPage() {
       { replace: true },
     );
 
-  const [conflicts, setConflicts] = useState(new Map<string, GroupConflict>());
-  const conflictChanged = (key: string, value: GroupConflict | null) =>
-    setConflicts(previous => {
-      if (!value && !previous.has(key)) return previous;
-      const next = new Map(previous);
-      if (value) next.set(key, value);
-      else next.delete(key);
-      return next;
-    });
-
-  const [drafts, setDrafts] = useState(new Map<string, GroupDraft>());
-  const hasUnsaved = drafts.size > 0 || conflicts.size > 0;
-  const { markSaved } = useUnsavedChanges(hasUnsaved, { ignoreParams: pending ? [] : ["run", "group", "status", "offset"] });
   const [previousId] = useState(previousPreviewId);
 
   // The old local bookmark can outlive the database after a migration or restore.
@@ -94,7 +78,7 @@ export function TempImportPage() {
   const summary = useQuery({
     queryKey: ["temp-import-latest"],
     queryFn: ({ signal }) => api<Summary>("/api/v1/temp-import/runs/latest", { signal }),
-    refetchOnWindowFocus: !hasUnsaved && !selectedRun,
+    refetchOnWindowFocus: !selectedRun,
   });
 
   const runId = selectedRun ?? summary.data?.runId;
@@ -120,7 +104,7 @@ export function TempImportPage() {
     refetchInterval: live ? visiblePoll : false,
   });
 
-  const needsAttention = (current?.counts?.needs_identification ?? 0) + (current?.counts?.recycle ?? 0);
+  const needsAttention = (current?.counts?.needs_identification ?? 0) + (current?.counts?.recycle ?? 0) + (current?.counts?.selection_required ?? 0);
   const openGroup =
     selectedGroup === "-"
       ? null
@@ -135,15 +119,6 @@ export function TempImportPage() {
     pollingRun.current = live ? runId ?? null : null;
   }, [client, live, runId]);
 
-  const updateDraft = (key: string, next: GroupDraft | undefined, saved?: GroupDraft) =>
-    setDrafts(currentDrafts => {
-      if (saved && currentDrafts.get(key) !== saved) return currentDrafts;
-      const updated = new Map(currentDrafts);
-      if (next) updated.set(key, next);
-      else updated.delete(key);
-      return updated;
-    });
-
   const refresh = async (groupId: string) => {
     await Promise.all([
       client.invalidateQueries({ queryKey: ["temp-import-run", runId], exact: true }),
@@ -157,10 +132,7 @@ export function TempImportPage() {
     void action.run(async () => {
       const result = await post<{ jobId: string }>("/api/v1/temp-import/runs",{scopeToken,startFresh});
       client.setQueryData<Summary>(["temp-import-run", result.jobId], previousRun => previousRun ?? { runId: result.jobId, state: "queued" });
-      markSaved();
       updateLocation({ run: result.jobId, group: null, status: null, offset: null });
-      setDrafts(new Map());
-      setConflicts(new Map());
       await Promise.all([
         client.invalidateQueries({ queryKey: ["temp-import-run", result.jobId], exact: true }),
         client.invalidateQueries({ queryKey: ["temp-import-latest"] }),
@@ -173,11 +145,6 @@ export function TempImportPage() {
       key={`${runId}:${groupId}`}
       runId={runId!}
       groupId={groupId}
-      requireDecision={!!canonical && params.get("pending") !== `import:${runId}:${groupId}`}
-      savedDraft={drafts.get(`${runId}:${groupId}`)}
-      onDraftChange={(next, saved) => updateDraft(`${runId}:${groupId}`, next, saved)}
-      conflict={conflicts.get(`${runId}:${groupId}`) ?? null}
-      onConflictChange={value => conflictChanged(`${runId}:${groupId}`, value)}
       onChanged={() => refresh(groupId)}
     />
   );
@@ -228,14 +195,13 @@ export function TempImportPage() {
         </p>}
         {sources.data?.startFresh && sources.data.root === manualPath && <p role="status">原失败作业属于其他目录或账号，将保留原作业并开始新扫描。</p>}
         {sources.data?.resumeExisting && sources.data.root === manualPath && <p role="status">将从失败阶段恢复原作业。</p>}
-        {hasUnsaved && <p>开始新扫描会放弃当前未保存的修改。</p>}
         <div className="button-row dialog-footer">
           <Button variant="outline" type="button" onClick={() => setPreflight(false)}>取消</Button>
           <Button type="button" disabled={action.busy || live || !manualPath || sources.isFetching ||
             !!sources.error || !sources.data?.scopeToken || sources.data.root !== manualPath}
             onClick={() => { if (!sources.data?.scopeToken || sources.data.root !== manualPath) return;
               setPreflight(false); start(sources.data.scopeToken,sources.data.startFresh); }}>
-            {hasUnsaved ? "放弃修改，扫描并入库" : sources.data?.startFresh ? "开始新扫描并入库" : sources.data?.resumeExisting ? "恢复原入库作业" : "开始扫描并入库"}</Button>
+            {sources.data?.startFresh ? "开始新扫描并入库" : sources.data?.resumeExisting ? "恢复原入库作业" : "开始扫描并入库"}</Button>
         </div>
       </Dialog>}
       <ActionNotice feedback={action.feedback} />
@@ -313,7 +279,7 @@ export function TempImportPage() {
                         {group.reason ? ` · ${group.reason}` : ""}
                       </p>
                     </div>
-                    {group.readOnly ? null : canonical &&
+                    {group.readOnly ? null : canonical && group.canImport == null &&
                     ["needs_identification", "recycle"].includes(group.status) &&
                     params.get("pending") !== `import:${runId}:${group.groupId}` ? (
                       <Button asChild variant="outline"><Link
@@ -333,7 +299,7 @@ export function TempImportPage() {
                     )}
                   </div>
                   {!group.readOnly && openGroup === group.groupId &&
-                    (!canonical ||
+                    (!canonical || group.canImport != null ||
                       !["needs_identification", "recycle"].includes(group.status) ||
                       params.get("pending") === `import:${runId}:${group.groupId}`) &&
                     groupEditor(group.groupId)}

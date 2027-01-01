@@ -130,7 +130,7 @@ func (o *Orchestrator) RecoverInterrupted(ctx context.Context) error {
 			`UPDATE acquisition_order SET status='failed',active_lock_key=NULL,failure_code='interrupted',
             failure_reason='上次任务已中断，请核对后重试',updated_at=? WHERE trigger_type='subscription' AND status IN ('queued','running')`,
 			`UPDATE job_run SET status='failed',last_error='服务重启，原任务已中断',updated_at=?
-             WHERE job_kind IN ('subscription_reconcile','telegram_sync','telegram_index_recent','pack_scan','temp_import_run','strm_generate_apply','metadata_rebuild','library_scrape','pack_delivery','confirm_file','asset_inventory_scan','library_scan','strm_generate_preview','resource_refresh','resource_refresh_item') AND status IN ('queued','running')`,
+             WHERE job_kind IN ('subscription_reconcile','telegram_sync','telegram_index_recent','pack_scan','temp_import_run','strm_generate_apply','metadata_rebuild','library_scrape','pack_delivery','confirm_file','asset_inventory_scan','library_scan','strm_generate_preview','resource_refresh','resource_refresh_item','temp_import_group_action','episode_identity_sync') AND status IN ('queued','running')`,
 		}
 		for _, q := range statements {
 			if _, err := tx.ExecContext(ctx, q, now); err != nil {

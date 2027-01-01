@@ -53,7 +53,7 @@ it("先明确扫描和自动入库影响，确认后从原地址查这次作业"
   expect(calls.filter(({method}) => method === "POST")).toEqual([expect.objectContaining({body:{scopeToken:"signed-test",startFresh:false}})]);
 });
 
-it("深链接恢复原分组，遇到文件冲突不给确认替换的入口", async () => {
+it("深链接恢复原分组，缺少当前原文件证据时没有入库或替换入口", async () => {
   const selection = { tmdbId: 1, kind: "movie", title: "唯一作品", category: "电影" };
   const source = { name: "source.mkv", path: "/TempTest/人工入库/source.mkv", size: 10 };
   const group = { groupId: "g-1", folder: "待入库", query: "唯一作品", status: "recycle", fileCount: 1, revision: 1, selection,
@@ -67,14 +67,10 @@ it("深链接恢复原分组，遇到文件冲突不给确认替换的入口", a
       files: [{ fileId: "f-1", source, target: "/Media/source.mkv", toRecycle: ["/Media/old.mkv"], sameEpisode: [] }] } };
     return group;
   });
-  fireEvent.click(await screen.findByRole("button", { name: "本组入库" }));
-  expect(await screen.findByText("库中已有文件，不会覆盖或回收")).toBeTruthy();
-  expect(screen.getByText("会影响：/Media/old.mkv")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: /确认.*入库/ })).toBeNull();
-  expect(calls.filter(({method}) => method === "POST")).toEqual([
-    expect.objectContaining({ url: "/api/v1/temp-import/runs/old-run/groups/g-1/import",
-      body: expect.not.objectContaining({confirmToken: expect.anything()}) }),
-  ]);
+  expect(await screen.findByText("当前没有可安全提交的操作。请核对原记录。")).toBeInTheDocument();
+  expect(screen.queryByRole("button", {name:"本组入库"})).toBeNull();
+  expect(screen.queryByRole("button", {name:"重试未执行项"})).toBeNull();
+  expect(calls.every(call=>call.method==="GET")).toBe(true);
 });
 
 it.each([true,false])("仅在上次旧预演仍存在时显示历史入口：%s",async(exists)=>{
@@ -103,4 +99,22 @@ it("手动查看目录只读取一次；空目录或取消不提交入库", asyn
   fireEvent.click(dialog.getByRole("button",{name:"取消"}));
   expect(calls.filter(c=>c.url.endsWith("/sources"))).toHaveLength(1);
   expect(calls.every(c=>c.method==="GET")).toBe(true);
+});
+
+it("核对唯一文件后明确确认，带原版本与季集提交指定入库", async () => {
+  const selection={tmdbId:7,kind:"tv",title:"Fixture",category:"剧集"};
+  const group={groupId:"g",folder:"Fixture S01E01",query:"Fixture",status:"selection_required",fileCount:1,revision:42,canImport:true,canRetry:false,candidates:[],selection,files:[
+    {fileId:"g",source:{name:"Fixture.S01E01.mkv",path:"/temp/fixture",size:100},season:1,episode:1,status:"selection_required",sameEpisode:[],recycle:[]}]};
+  const calls=setup("/library/import?run=fixture-run&group=g",url=>{
+    if(url.endsWith("/settings")) return {tempDir:"/temp"};
+    if(url.endsWith("/runs/latest")||url.endsWith("/runs/fixture-run")) return {runId:"fixture-run",state:"succeeded",counts:{selection_required:1}};
+    if(url.includes("/groups?")) return {items:[group],total:1,offset:0};
+    if(url.endsWith("/import"))return {jobId:"actual-receipt",state:"queued"};
+    return group;
+  });
+  fireEvent.click(await screen.findByRole("button",{name:"本组入库"}));
+  expect(await screen.findByRole("dialog",{name:"核对指定文件"})).toHaveTextContent("Fixture.S01E01.mkv");
+  expect(calls.every(call=>call.method==="GET")).toBe(true);
+  fireEvent.click(screen.getByRole("button",{name:"确认入库"}));
+  await waitFor(()=>expect(calls.filter(call=>call.method==="POST")).toEqual([expect.objectContaining({body:{revision:42,tmdbId:7,kind:"tv",season:1,episode:1,fileId:"g"}})]));
 });

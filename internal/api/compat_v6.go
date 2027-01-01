@@ -1541,9 +1541,14 @@ func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, upd
 	case "pack_delivery":
 		module = "subscriptions"
 		title = "转存已确认文件"
+	case "temp_import_group_action":
+		module, title = "library", "人工入库 · 指定文件"
 	case "temp_import_run":
 		module = "library"
 		title = "人工入库"
+	case "episode_identity_sync":
+		module, function, title = "system", "sync", "同步编号资料"
+		summary, _ = payload["summary"].(string)
 	case "library_scrape":
 		module = "library"
 		title = "更新 TMDB 资料"

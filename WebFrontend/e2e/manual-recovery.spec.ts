@@ -29,67 +29,21 @@ async function candidates(page: Page, row: ReturnType<typeof media>) {
   }] }));
 }
 
-test("手填作品后解除旧候选，收起不丢草稿，按已核对作品入库", async ({ page, isMobile }) => {
-  const row = { id: "import:run-a:g1", kind: "import", ownerId: "run-a", itemId: "g1", title: "分组一",
-    reason: "needs_identification", updatedAt: "r1", cursor: "c1" };
-  await inbox(page, [row]);
-  const group = {
-    groupId: "g1", folder: "电影/作品", query: "作品", status: "needs_identification", fileCount: 2, revision: 1,
-    candidates: [{ kind: "movie", id: 12345, title: "电影甲", year: 2026 }],
-    files: ["f1", "f2"].map(fileId => ({ fileId, source: { name: fileId + ".mp4", path: "/fixture/" + fileId, size: 100 },
-      status: "pending", sameEpisode: [], recycle: [] })),
-  };
-  const writes: unknown[] = [];
-  await page.route("**/api/v1/temp-import/**", r => {
-    const path = new URL(r.request().url()).pathname;
-    if (r.request().method() === "POST") writes.push(r.request().postDataJSON());
-    return r.fulfill({ json: path.endsWith("/groups/g1") ? group : path.endsWith("/groups") ? { items: [group], total: 1 }
-      : { runId: "run-a", state: "succeeded", counts: { needs_identification: 1 } } });
+test("旧待办无来源证据仅查看，不能通过手填作品或直接重试移动文件", async ({ page }) => {
+  const row={id:"import:run-a:g1",kind:"import",ownerId:"run-a",itemId:"g1",title:"分组一",reason:"needs_identification",updatedAt:"r1",cursor:"c1"};
+  await inbox(page,[row]);
+  const group={groupId:"g1",folder:"电影/作品",query:"作品",status:"needs_identification",fileCount:1,revision:1,canImport:false,canRetry:false,candidates:[],files:[]};
+  const writes:unknown[]=[];
+  await page.route("**/api/v1/temp-import/**",r=>{
+    const path=new URL(r.request().url()).pathname;
+    if(r.request().method()==="POST")writes.push(r.request().postDataJSON());
+    return r.fulfill({json:path.endsWith("/groups/g1")?group:path.endsWith("/groups")?{items:[group],total:1}:{runId:"run-a",state:"succeeded",counts:{needs_identification:1}}});
   });
-  await page.route("**/api/v1/discovery/movie/234567", r => r.fulfill({ json: {
-    id: 234567, mediaType: "movie", title: "电影乙", releaseDate: "2025-06-01",
-  } }));
   await page.goto("/jobs/decisions/import%3Arun-a%3Ag1?at=r1");
-  const choice = page.locator(".temp-import-fields select");
-  const id = page.getByRole("textbox", { name: "TMDB ID" });
-  await expect(choice).toHaveValue("movie:12345");
-  if (isMobile) {
-    const top = await id.evaluate(el => el.getBoundingClientRect().top);
-    await page.setViewportSize({ width: 390, height: Math.round(top + 45) });
-    await choice.focus();
-    await page.keyboard.press("Tab");
-    await expect(id).toBeFocused();
-    await expect.poll(() => id.evaluate(el => {
-      const r = el.getBoundingClientRect();
-      const nav = document.querySelector(".mobile-nav")!.getBoundingClientRect();
-      return r.bottom <= nav.top && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el;
-    })).toBe(true);
-    await page.setViewportSize({ width: 390, height: 844 });
-  }
-  await page.route("**/api/v1/discovery/movie/999", r => r.fulfill({ json: {
-    id: 12345, mediaType: "movie", title: "电影甲",
-  } }));
-  await id.fill("999");
-  await expect(page.getByRole("button", { name: "重新核对", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "本组入库" })).toBeDisabled();
-  await id.fill("234567");
-  await expect(choice).toHaveValue("");
-  const skip = page.getByRole("checkbox", { name: "跳过" }).first();
-  await skip.check();
-  await page.getByRole("button", { name: "收起", exact: true }).click();
-  await expect(page).toHaveURL(/group=g1/);
-  await page.getByRole("button", { name: "展开", exact: true }).click();
-  await expect(id).toHaveValue("234567");
-  await expect(skip).toBeChecked();
-  await page.getByRole("link", { name: "返回待办" }).click();
-  await page.getByRole("button", { name: "继续编辑" }).click();
-  await expect(id).toHaveValue("234567");
-  await expect(page.getByText("电影乙（2025） · 电影 · TMDB 234567")).toBeVisible();
-  await expect(page.getByText(/将入库 1 个文件/)).toBeVisible();
-  await page.getByRole("button", { name: "本组入库" }).click();
-  await expect.poll(() => writes).toEqual([expect.objectContaining({
-    revision: 1, tmdbId: 234567, kind: "movie", overrides: [{ fileId: "f1", skip: true }],
-  })]);
+  await expect(page.getByText("当前没有可安全提交的操作。请核对原记录。")).toBeVisible();
+  await expect(page.getByRole("button",{name:"本组入库"})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"重试未执行项"})).toHaveCount(0);
+  expect(writes).toEqual([]);
 });
 
 test("刷新候选换用新版本，确认展示风险，关闭重开只提交一次，返回保留资源游标", async ({ page }) => {

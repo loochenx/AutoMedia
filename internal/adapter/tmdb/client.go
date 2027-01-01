@@ -145,6 +145,9 @@ func NewClient(cfg Config) *Client {
 	}
 }
 
+// Configured reports whether a request has an explicit credential.
+func (c *Client) Configured() bool { return c != nil && strings.TrimSpace(c.cfg.APIKey) != "" }
+
 func (c *Client) BaseURL() string {
 	if c == nil {
 		return ""

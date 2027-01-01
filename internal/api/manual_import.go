@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -15,28 +16,29 @@ import (
 )
 
 type importGroup struct {
-	ID        string `json:"groupId"`
-	Folder    string `json:"folder"`
-	Status    string `json:"status"`
-	Reason    string `json:"reason"`
-	FileCount int    `json:"fileCount"`
-	Transfer  string `json:"transferId,omitempty"`
-	ReadOnly  bool   `json:"readOnly"`
+	ID        string           `json:"groupId"`
+	Folder    string           `json:"folder"`
+	Status    string           `json:"status"`
+	Reason    string           `json:"reason"`
+	FileCount int              `json:"fileCount"`
+	Transfer  string           `json:"transferId,omitempty"`
+	ReadOnly  bool             `json:"readOnly"`
+	Evidence  *importCandidate `json:"candidateEvidence,omitempty"`
 }
 
-func (s *Server) inboxSnapshot(c context.Context) (string, string, []storage.RemoteFile, error) {
+func (s *Server) inboxSnapshot(c context.Context) (string, string, string, []storage.RemoteFile, error) {
 	exec, binding := s.orch.ManualProvider()
 	if exec == nil || s.isShadowMode() {
-		return "", "", nil, errors.New("请先配置并启用 115 账号")
+		return "", "", "", nil, errors.New("请先配置并启用 115 账号")
 	}
 	files, err := exec.InspectInbox(c)
 	if err != nil {
-		return "", "", nil, errors.New("无法核对人工入库目录，请检查路径及账号，单次最多 1000 项")
+		return "", "", "", nil, errors.New("无法核对人工入库目录，请检查路径及账号，单次最多 1000 项")
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].RemoteID < files[j].RemoteID })
 	raw, _ := json.Marshal(files)
 	root := exec.InboxPath()
-	return root, opKey("scope", binding+"\x00"+root+"\x00"+string(raw)), files, nil
+	return root, binding, opKey("scope", binding+"\x00"+root+"\x00"+string(raw)), files, nil
 }
 
 func (s *Server) resumableImport(ctx context.Context, key string) string {
@@ -52,7 +54,7 @@ func (s *Server) handleV6TempImportSources(w http.ResponseWriter, r *http.Reques
 		WriteJSON(w, 200, map[string]any{"root": s.effectiveConfig.String("tempDir"), "scopeToken": nil, "unavailableReason": "影子模式不读取 115"})
 		return
 	}
-	root, key, files, err := s.inboxSnapshot(r.Context())
+	root, _, key, files, err := s.inboxSnapshot(r.Context())
 	if err != nil {
 		problem(w, 409, err.Error())
 		return
@@ -88,11 +90,11 @@ func (s *Server) handleV6TempImportStart(w http.ResponseWriter, r *http.Request)
 		id = "ti_" + randomHex(12)
 	}
 	job := orchestrator.ManualJob{ID: id, ResumeImport: resume, Kind: "temp_import_run", Key: p.ScopeToken, Run: func(c context.Context) (any, error) {
-		_, key, files, err := s.inboxSnapshot(c)
+		root, binding, key, files, err := s.inboxSnapshot(c)
 		if err != nil || key != p.ScopeToken {
 			return nil, errors.New("账号、目录或文件已变化，请重新检查范围")
 		}
-		return s.runImport(c, files)
+		return s.runImport(c, files, binding, root)
 	}}
 	if s.orch.EnqueueManual(r.Context(), job) != nil {
 		problem(w, 503, "人工入库未能排队")
@@ -101,8 +103,11 @@ func (s *Server) handleV6TempImportStart(w http.ResponseWriter, r *http.Request)
 	WriteJSON(w, 202, map[string]string{"jobId": id, "state": "queued"})
 }
 
-func (s *Server) runImport(c context.Context, files []storage.RemoteFile) (any, error) {
-	_, binding := s.orch.ManualProvider()
+func (s *Server) runImport(c context.Context, files []storage.RemoteFile, binding, root string) (any, error) {
+	executor, currentBinding := s.orch.ManualProvider()
+	if executor == nil || binding == "" || currentBinding != binding || executor.InboxPath() != root {
+		return nil, errors.New("账号未绑定")
+	}
 	rows, err := s.store.Core.ReadDB().QueryContext(c, "SELECT id FROM subscription WHERE status='active'")
 	if err != nil {
 		return nil, errors.New("读取订阅失败")
@@ -123,6 +128,10 @@ func (s *Server) runImport(c context.Context, files []storage.RemoteFile) (any, 
 	groups := make([]importGroup, len(files))
 	matches := make([][]orchestrator.ManualSelection, len(files))
 	counts := map[string]int{}
+	fileIDs := map[string]int{}
+	for _, f := range files {
+		fileIDs[f.RemoteID]++
+	}
 	for _, sub := range subs {
 		w, _, err := s.orch.ManualWork(c, sub)
 		if err != nil {
@@ -137,7 +146,7 @@ func (s *Server) runImport(c context.Context, files []storage.RemoteFile) (any, 
 			byID[g.ID] = true
 		}
 		for i, f := range files {
-			if f.IsDir || f.SizeBytes <= 0 || f.RemoteID == "" || f.ProviderMeta["pickcode"] == "" {
+			if f.IsDir || f.SizeBytes <= 0 || f.RemoteID == "" || fileIDs[f.RemoteID] != 1 || f.ProviderMeta["pickcode"] == "" {
 				continue
 			}
 			if ep, ok := pipeline.ManualCoordinate(w, f); ok && byID[ep] {
@@ -156,7 +165,19 @@ func (s *Server) runImport(c context.Context, files []storage.RemoteFile) (any, 
 			m := matches[i][0]
 			for ep := range m.Files {
 				if counts[ep] != 1 {
-					g.Reason = "有多个版本，请仅保留要入库的文件"
+					g.Reason = "存在多个版本；选择一个已核对文件"
+					if f.ParentID != "" && f.RemoteID != "" && f.ProviderMeta["pickcode"] != "" {
+						g.Evidence = &importCandidate{Binding: binding, Root: root, File: f, SubscriptionID: m.SubscriptionID, WorkID: m.WorkID, EpisodeID: ep}
+						g.Status = "selection_required"
+						g.ReadOnly = false
+					}
+					continue
+				}
+				candidate := &importCandidate{Binding: binding, Root: root, File: f, SubscriptionID: m.SubscriptionID, WorkID: m.WorkID, EpisodeID: ep}
+				if err := noInboxClaim(c, s.store.Runtime.ReadDB(), candidate); err != nil {
+					failed = true
+					g.Status = "failed"
+					g.Reason = "原文件执行记录无法核实或已存在，未重新提交"
 					continue
 				}
 				if _, err := s.orch.DeliverSelection(c, m); err != nil {
@@ -181,8 +202,17 @@ func (s *Server) runImport(c context.Context, files []storage.RemoteFile) (any, 
 
 func (s *Server) handleV6TempImportLatest(w http.ResponseWriter, r *http.Request) {
 	var id string
-	if s.store.Runtime.ReadDB().QueryRowContext(r.Context(), "SELECT id FROM job_run WHERE job_kind='temp_import_run' ORDER BY rowid DESC LIMIT 1").Scan(&id) != nil {
+	if s.store == nil || s.store.Runtime == nil {
+		jobReadError(w)
+		return
+	}
+	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(), "SELECT id FROM job_run WHERE job_kind='temp_import_run' ORDER BY rowid DESC LIMIT 1").Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
 		WriteJSON(w, 200, map[string]any{"runId": nil, "state": "idle"})
+		return
+	}
+	if err != nil {
+		importReadProblem(w, err)
 		return
 	}
 	r.SetPathValue("run_id", id)
@@ -191,23 +221,23 @@ func (s *Server) handleV6TempImportLatest(w http.ResponseWriter, r *http.Request
 
 func (s *Server) readImport(w http.ResponseWriter, r *http.Request, listing bool) {
 	id := r.PathValue("run_id")
-	var raw, state, msg string
-	if s.store.Runtime.ReadDB().QueryRowContext(r.Context(), "SELECT payload_json,status,last_error FROM job_run WHERE id=? AND job_kind='temp_import_run'", id).Scan(&raw, &state, &msg) != nil {
-		problem(w, 404, "人工入库记录不存在")
-		return
-	}
-	var data struct{ Groups []importGroup }
-	if json.Unmarshal([]byte(raw), &data) != nil {
-		problem(w, 503, "入库记录不可用")
+	rec, err := s.loadImportRun(r.Context(), id)
+	if err != nil {
+		importReadProblem(w, err)
 		return
 	}
 	counts := map[string]int{}
 	filter := r.URL.Query().Get("status")
-	groups := []importGroup{}
-	for _, g := range data.Groups {
-		counts[g.Status]++
-		if filter == "" || filter == "all" || filter == g.Status || filter == "attention" && g.Status != "imported" {
-			groups = append(groups, g)
+	groups := []map[string]any{}
+	for _, g := range rec.Groups {
+		row, err := s.projectImportGroup(r.Context(), rec, g, false)
+		if err != nil {
+			importReadProblem(w, err)
+			return
+		}
+		counts[row.Status]++
+		if filter == "" || filter == "all" || filter == row.Status || filter == "attention" && row.Status != "imported" {
+			groups = append(groups, row.public())
 		}
 	}
 	if listing {
@@ -220,9 +250,8 @@ func (s *Server) readImport(w http.ResponseWriter, r *http.Request, listing bool
 		WriteJSON(w, 200, map[string]any{"items": groups[offset:min(offset+limit, len(groups))], "total": len(groups), "offset": offset, "limit": limit})
 		return
 	}
-	WriteJSON(w, 200, map[string]any{"runId": id, "state": state, "error": emptyToNil(msg), "counts": counts})
+	WriteJSON(w, 200, map[string]any{"runId": id, "state": rec.State, "error": emptyToNil(rec.Error), "counts": counts})
 }
-
 func (s *Server) handleV6TempImportRunDetail(w http.ResponseWriter, r *http.Request) {
 	s.readImport(w, r, false)
 }
