@@ -4447,6 +4447,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/upgrade-assets/{key}/version-candidates/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** version_candidate_preview */
+        post: operations["version_candidate_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/upgrade-assets/{key}/version-candidates/register": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** version_candidate_register */
+        post: operations["version_candidate_register"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/upgrade-assets/{key}/version-candidates/operations/{operation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** version_candidate_receipt */
+        get: operations["version_candidate_receipt"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/upgrade-assets/{key}/version-candidates/operations/{operation_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** version_candidate_cancel */
+        post: operations["version_candidate_cancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/recycle-entries/{key}/version-operations/{operation_id}/action-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** version_restore_action_preview */
+        post: operations["version_restore_action_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -11224,6 +11309,7 @@ export interface components {
             operationId?: string;
             digest: string;
             confirm: boolean;
+            ticket?: string;
         };
         VersionRestoreReceipt: {
             id: string;
@@ -11252,6 +11338,45 @@ export interface components {
                 pausedRules: string[];
                 receiptDigest: string;
             };
+        };
+        VersionCandidatePreviewRequest: {
+            fileId: string;
+            grantVersion: number;
+        };
+        VersionCandidateCommand: {
+            operationId?: string;
+            digest: string;
+            confirm: boolean;
+        };
+        VersionCandidateReceipt: {
+            id: string;
+            digest: string;
+            currentAssetId: string;
+            candidateAssetId: string;
+            remoteId: string;
+            remotePath: string;
+            expiresAt: string;
+            size: number;
+            season: number;
+            episode: number;
+            grantVersion: number;
+            /** @enum {string} */
+            state: "preview" | "registered" | "cancelled";
+            /** @constant */
+            evidenceSource: "operator_selected_file";
+            /** @constant */
+            cloudMoved: false;
+        };
+        VersionRestoreActionPreviewRequest: {
+            digest: string;
+            /** @enum {string} */
+            action: "cancel" | "reconcile";
+        };
+        VersionRestoreActionTicket: {
+            ticket: string;
+            expiresAt: string;
+            /** @enum {string} */
+            action: "cancel" | "reconcile";
         };
     };
     responses: never;
@@ -20499,6 +20624,205 @@ export interface operations {
                 };
             };
             /** @description Version or evidence conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    version_candidate_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VersionCandidatePreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Evidence-bound operation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionCandidateReceipt"];
+                };
+            };
+            /** @description Evidence or operation conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    version_candidate_register: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VersionCandidateCommand"];
+            };
+        };
+        responses: {
+            /** @description Evidence-bound operation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionCandidateReceipt"];
+                };
+            };
+            /** @description Evidence or operation conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    version_candidate_receipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Evidence-bound operation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionCandidateReceipt"];
+                };
+            };
+            /** @description Evidence or operation conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    version_candidate_cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VersionCandidateCommand"];
+            };
+        };
+        responses: {
+            /** @description Evidence-bound operation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionCandidateReceipt"];
+                };
+            };
+            /** @description Evidence or operation conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    version_restore_action_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VersionRestoreActionPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Evidence-bound operation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionRestoreActionTicket"];
+                };
+            };
+            /** @description Evidence or operation conflict */
             409: {
                 headers: {
                     [name: string]: unknown;

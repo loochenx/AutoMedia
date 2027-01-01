@@ -174,7 +174,7 @@ func (s *Server) revalidateGrant(ctx context.Context, q grantQuery, sub grantSub
 }
 
 func (s *Server) handleAssetGrantPreview(w http.ResponseWriter, r *http.Request) {
-	if s.store == nil || s.store.Core == nil || !s.grantReady() {
+	if s.store == nil || s.store.Core == nil || !s.grantReady() || consoleOwner(r) != consoleOwnerID {
 		grantError(w, errGrantNotReady)
 		return
 	}
@@ -192,7 +192,7 @@ func (s *Server) handleAssetGrantPreview(w http.ResponseWriter, r *http.Request)
 		grantError(w, err)
 		return
 	}
-	if version != req.Version || state == "granted" {
+	if version != req.Version || state == "granted" || !consoleOwnerCurrent(ctx, q) {
 		grantError(w, errGrantStale)
 		return
 	}
@@ -206,6 +206,9 @@ func (s *Server) handleAssetGrantPreview(w http.ResponseWriter, r *http.Request)
 	raw, _ := json.Marshal(sub)
 	hash := grantDigest(sub)
 	err = s.store.Core.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		if !consoleOwnerCurrent(c, tx) {
+			return errGrantStale
+		}
 		current, state, _, _, _, err := grantVersion(c, tx, id)
 		if err != nil {
 			return err
@@ -224,8 +227,8 @@ func (s *Server) handleAssetGrantPreview(w http.ResponseWriter, r *http.Request)
 		if _, err = tx.ExecContext(c, "DELETE FROM asset_authority_preview WHERE expires_at<?", time.Now().Unix()); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(c, `INSERT INTO asset_authority_preview(id,asset_id,actor,session_digest,version,evidence_digest,subject_json,expires_at)
-          VALUES(?,?,?,?,?,?,?,?)`, previewID, id, actor.Username, digestString(actor.CSRF), version, hash, string(raw), expiry)
+		_, err = tx.ExecContext(c, `INSERT INTO asset_authority_preview(id,asset_id,actor,owner_id,session_digest,version,evidence_digest,subject_json,expires_at)
+          VALUES(?,?,?,?,?,?,?,?,?)`, previewID, id, actor.Username, consoleOwner(r), digestString(actor.CSRF), version, hash, string(raw), expiry)
 		return err
 	})
 	if err != nil {
@@ -245,11 +248,14 @@ type grantEventView struct {
 	UpdatedAt string `json:"updatedAt"`
 }
 
-func readGrantEvent(ctx context.Context, q grantQuery, actor, op string) (grantEventView, string, string, error) {
+func readGrantEvent(ctx context.Context, q grantQuery, owner, op string) (grantEventView, string, string, error) {
 	var v grantEventView
 	var verb, digest string
 	v.ID = op
-	err := q.QueryRowContext(ctx, `SELECT asset_id,verb,request_digest,version,state,scope,created_at FROM asset_authority_event WHERE actor=? AND operation_id=?`, actor, op).
+	if owner != consoleOwnerID {
+		return v, "", "", sql.ErrNoRows
+	}
+	err := q.QueryRowContext(ctx, `SELECT asset_id,verb,request_digest,version,state,scope,created_at FROM asset_authority_event WHERE owner_id=? AND operation_id=?`, owner, op).
 		Scan(&v.AssetID, &verb, &digest, &v.Version, &v.State, &v.Scope, &v.UpdatedAt)
 	return v, verb, digest, err
 }
@@ -258,7 +264,7 @@ func (s *Server) handleAssetGrantReceipt(w http.ResponseWriter, r *http.Request)
 		grantError(w, errGrantNotReady)
 		return
 	}
-	v, _, _, err := readGrantEvent(r.Context(), s.store.Core.ReadDB(), consolePrincipal(r).Username, r.PathValue("operation_id"))
+	v, _, _, err := readGrantEvent(r.Context(), s.store.Core.ReadDB(), consoleOwner(r), r.PathValue("operation_id"))
 	if err != nil {
 		grantError(w, err)
 		return
@@ -284,8 +290,8 @@ type grantPreview struct {
 
 func readGrantPreview(ctx context.Context, q grantQuery, actor v6Session, id string, req grantRequest) (p grantPreview, err error) {
 	p.ID = req.PreviewID
-	err = q.QueryRowContext(ctx, `SELECT version,subject_json,evidence_digest,expires_at FROM asset_authority_preview WHERE id=? AND asset_id=? AND actor=?
-       AND session_digest=? AND consumed=0`, req.PreviewID, id, actor.Username, digestString(actor.CSRF)).
+	err = q.QueryRowContext(ctx, `SELECT version,subject_json,evidence_digest,expires_at FROM asset_authority_preview WHERE id=? AND asset_id=? AND actor=? AND owner_id=?
+       AND session_digest=? AND consumed=0`, req.PreviewID, id, actor.Username, actor.ownerID, digestString(actor.CSRF)).
 		Scan(&p.Version, &p.Subject, &p.Digest, &p.Expiry)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, errGrantStale
@@ -299,7 +305,7 @@ func readGrantPreview(ctx context.Context, q grantQuery, actor v6Session, id str
 	return
 }
 func (s *Server) executeAssetGrant(w http.ResponseWriter, r *http.Request, verb string) {
-	if s.store == nil || s.store.Core == nil {
+	if s.store == nil || s.store.Core == nil || consoleOwner(r) != consoleOwnerID {
 		grantError(w, errGrantNotReady)
 		return
 	}
@@ -315,7 +321,7 @@ func (s *Server) executeAssetGrant(w http.ResponseWriter, r *http.Request, verb 
 	q := s.store.Core.ReadDB()
 	hash := grantDigest([]any{verb, id, req})
 	readReplay := func(q grantQuery) (grantEventView, bool, error) {
-		v, vverb, digest, e := readGrantEvent(ctx, q, actor.Username, req.OperationID)
+		v, vverb, digest, e := readGrantEvent(ctx, q, consoleOwner(r), req.OperationID)
 		if errors.Is(e, sql.ErrNoRows) {
 			return v, false, nil
 		}
@@ -364,6 +370,9 @@ func (s *Server) executeAssetGrant(w http.ResponseWriter, r *http.Request, verb 
 		v, hit, err = readReplay(tx)
 		if err != nil || hit {
 			return err
+		}
+		if !consoleOwnerCurrent(c, tx) {
+			return errGrantStale
 		}
 		version, state, oldDigest, oldSubject, granted, err := grantVersion(c, tx, id)
 		if err != nil {
@@ -434,8 +443,8 @@ func (s *Server) executeAssetGrant(w http.ResponseWriter, r *http.Request, verb 
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(c, `INSERT INTO asset_authority_event(actor,operation_id,asset_id,verb,request_digest,version,state,scope,evidence_digest,subject_json,created_at)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?)`, actor.Username, req.OperationID, id, verb, hash, version+1, newState, assetGrantScope, digest, subject, now)
+		_, err = tx.ExecContext(c, `INSERT INTO asset_authority_event(actor,owner_id,operation_id,asset_id,verb,request_digest,version,state,scope,evidence_digest,subject_json,created_at)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, actor.Username, consoleOwner(r), req.OperationID, id, verb, hash, version+1, newState, assetGrantScope, digest, subject, now)
 		if err == nil {
 			v = grantEventView{req.OperationID, id, version + 1, newState, assetGrantScope, now}
 		}

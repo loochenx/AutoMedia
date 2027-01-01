@@ -40,7 +40,8 @@ type versionFixture struct {
 	snapshot                                         *versionFakeProvider
 }
 
-func versionFixtureNew(t *testing.T) *versionFixture {
+func versionFixtureNew(t *testing.T) *versionFixture { return versionFixtureWithHistory(t, true) }
+func versionFixtureWithHistory(t *testing.T, withOld bool) *versionFixture {
 	t.Helper()
 	root, e := filepath.EvalSymlinks(t.TempDir())
 	if e != nil {
@@ -97,6 +98,9 @@ func versionFixtureNew(t *testing.T) *versionFixture {
 		id, remote, pc, fid, state, bytes string
 		size                              int
 	}{{"old", oldRemote, "pc-old", "123", "replaced", oldBytes, 111}, {"cur", newRemote, "pc-new", "124", "active", curBytes, 222}} {
+		if x.id == "old" && !withOld {
+			continue
+		}
 		meta, _ := json.Marshal(map[string]string{"pickcode": x.pc, "order_id": "o" + x.id, "transfer_id": "t" + x.id, "delivery_account_binding": "bound"})
 		f.write(`INSERT INTO media_asset(id,work_id,episode_id,provider,remote_id,remote_path,strm_path,provider_meta_json,file_size_bytes,status,created_at,updated_at)VALUES(?,'w','e','pan115',?,?,?,?,?,?,'x','x')`, x.id, x.fid, x.remote, local, string(meta), x.size, x.state)
 		f.write(`INSERT INTO asset_delivery_receipt VALUES(?,'w','e',?,?,'pan115','bound',?,?,?,?,'x')`, x.id, "o"+x.id, "t"+x.id, x.fid, x.remote, local, digestString(x.bytes))
@@ -133,7 +137,7 @@ func (f *versionFixture) plan(old, current string, rev, grant int) versionOperat
 	if json.Unmarshal(res.Body.Bytes(), &x) != nil || x.ID == "" {
 		f.q.t.Fatal("missing plan")
 	}
-	v, e := f.s.versionLoad(context.Background(), f.q.d.Core.ReadDB(), "automedia", x.ID, old)
+	v, e := f.s.versionLoad(context.Background(), f.q.d.Core.ReadDB(), consoleOwnerID, x.ID, old)
 	if e != nil || v.Digest != x.Digest {
 		f.q.t.Fatal(e)
 	}
@@ -431,4 +435,69 @@ func TestVersionRestoreConcurrentExactReplay(t *testing.T) {
 		t.Fatal(n, a, e)
 	}
 	qBytes(t, f.path, f.oldBytes)
+}
+
+func TestVersionRestoreAndGrantReceiptsSurviveAdminRotation(t *testing.T) {
+	f := versionFixtureNew(t)
+	f.grant("cur", 1)
+	preview := f.plan("old", "cur", 1, 2)
+	pending := f.plan("old", "cur", 1, 2)
+	// Admitted but untouched operation. New owner session must not reuse a
+	// preview or reconciliation ticket issued before credentials rotated.
+	f.write("UPDATE asset_restore_operation SET state='executing' WHERE id=?", pending.ID)
+	f.req("POST", "auth/account", `{"username":"renamed-admin","currentPassword":"automedia","newPassword":"synthetic-only-pass-123"}`, 200)
+	login := configReq(f.s, "POST", "/api/v1/auth/login", `{"username":"renamed-admin","password":"synthetic-only-pass-123"}`, nil, "")
+	var auth struct{ CSRFToken string }
+	if login.Code != 200 || json.Unmarshal(login.Body.Bytes(), &auth) != nil || len(login.Result().Cookies()) != 1 {
+		t.Fatal("renamed login", login.Code)
+	}
+	f.q.c, f.q.csrf = login.Result().Cookies()[0], auth.CSRFToken
+	f.req("GET", "upgrade-assets/cur/binding-operations/grant-cur-1", "", 200)
+	f.req("GET", "recycle-entries/old/version-operations/"+pending.ID, "", 202)
+	f.req("POST", "recycle-entries/old/version-operations/"+pending.ID+"/reconcile", confirmBody(pending), 409)
+	issue := func(v versionOperation, verb string) string {
+		r := f.req("POST", "recycle-entries/old/version-operations/"+v.ID+"/action-preview", fmt.Sprintf(`{"digest":%q,"action":%q}`, v.Digest, verb), 200)
+		var tkt struct{ Ticket string }
+		if json.Unmarshal(r.Body.Bytes(), &tkt) != nil || tkt.Ticket == "" {
+			t.Fatal(r.Body.String())
+		}
+		return tkt.Ticket
+	}
+	ticket := issue(pending, "reconcile")
+	f.req("POST", "recycle-entries/old/version-operations/"+pending.ID+"/reconcile", fmt.Sprintf(`{"digest":%q,"ticket":%q,"confirm":true}`, pending.Digest, ticket), 200)
+	f.req("POST", "recycle-entries/old/version-restore", confirmBody(preview), 409) // old session's preview inadmissible
+	f.req("POST", "recycle-entries/old/version-operations/"+preview.ID+"/cancel", confirmBody(preview), 409)
+	ticket = issue(preview, "cancel")
+	f.req("POST", "recycle-entries/old/version-operations/"+preview.ID+"/cancel", fmt.Sprintf(`{"digest":%q,"ticket":%q,"confirm":false}`, preview.Digest, ticket), 200)
+	f.req("POST", "upgrade-assets/cur/revoke", `{"versionId":"cur","version":2,"scope":"restore_only","operationId":"renamed-revoke","confirm":true}`, 200)
+	f.req("GET", "upgrade-assets/cur/binding-operations/renamed-revoke", "", 200)
+	var count int
+	e := f.q.d.Core.ReadDB().QueryRow(`SELECT count(*) FROM asset_authority_event WHERE owner_id='console/singleton/1' AND actor IN('automedia','renamed-admin')`).Scan(&count)
+	if e != nil || count != 2 {
+		t.Fatal("historical actor not preserved", count, e)
+	}
+	if len(f.snapshot.queried) != 0 {
+		t.Fatal("new admin reissued old metadata query")
+	}
+}
+
+func TestRestoreRuleExactAliasExclusionsAndWholeShow(t *testing.T) {
+	f := versionFixtureNew(t)
+	f.write(`INSERT INTO work_external_anchor(id,primary_work_id,provider,external_id,mapped_season,state,revision,created_at,updated_at)
+ VALUES('alias','w','tmdb_alias','99',1,'active',1,'x','x');
+ INSERT INTO episode_redirect(id,anchor_id,alias_provider,alias_external_id,alias_season,alias_episode,canonical_episode_id,state,updated_at)
+ VALUES('redir','alias','tmdb_alias','99',2,12,'e','active','x');
+ INSERT INTO app_config VALUES('upgrade_rules','alias-off','{"id":"alias-off","version":1,"enabled":1,"policy":{"kind":"tv","tmdbId":99,"season":2,"excludeEpisodes":["S02E12"]}}','x');
+ INSERT INTO app_config VALUES('upgrade_rules','alias-on','{"id":"alias-on","version":1,"enabled":1,"policy":{"kind":"tv","tmdbId":99,"season":2,"excludeEpisodes":["S02E13"]}}','x');
+ INSERT INTO app_config VALUES('upgrade_rules','alias-outside','{"id":"alias-outside","version":1,"enabled":1,"policy":{"kind":"tv","tmdbId":99,"season":1}}','x');
+ INSERT INTO app_config VALUES('upgrade_rules','whole','{"id":"whole","version":1,"enabled":1,"policy":{"kind":"tv","tmdbId":42,"season":null}}','x')`)
+	f.grant("cur", 1)
+	v := f.plan("old", "cur", 1, 2)
+	r := f.req("POST", "recycle-entries/old/version-restore", confirmBody(v), 200)
+	for k, want := range map[string]int{"alias-off": 1, "alias-on": 0, "alias-outside": 1, "whole": 0, "same": 0, "other": 1} {
+		var got int
+		if e := f.q.d.Core.ReadDB().QueryRow("SELECT json_extract(value_json,'$.enabled') FROM app_config WHERE section='upgrade_rules' AND key=?", k).Scan(&got); e != nil || got != want {
+			t.Fatal(k, got, want, e, r.Body.String())
+		}
+	}
 }

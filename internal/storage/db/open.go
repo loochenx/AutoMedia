@@ -30,7 +30,7 @@ func OpenDualStore(ctx context.Context, dataDir string) (*DualStore, error) {
 		return nil, fmt.Errorf("create private core.db: %w", err)
 	}
 
-	corePool, err := openSinglePool(ctx, "core", corePath, schema.CoreV1+"\n"+schema.HistoryCatalog+"\n"+schema.HistoryHold+"\n"+schema.Airing+"\n"+schema.Inventory+"\n"+schema.AssetDeliveryReceipt+"\n"+schema.AssetAuthority+"\n"+schema.STRMQuarantine+"\n"+schema.PlayerSubscriptions+"\n"+schema.AssetRestore, 256)
+	corePool, err := openSinglePool(ctx, "core", corePath, schema.CoreV1+"\n"+schema.HistoryCatalog+"\n"+schema.HistoryHold+"\n"+schema.Airing+"\n"+schema.Inventory+"\n"+schema.AssetDeliveryReceipt+"\n"+schema.AssetAuthority+"\n"+schema.STRMQuarantine+"\n"+schema.PlayerSubscriptions+"\n"+schema.AssetRestore+"\n"+schema.VersionCandidate, 256)
 	if err != nil {
 		return nil, fmt.Errorf("open core.db: %w", err)
 	}
@@ -77,8 +77,12 @@ func openSinglePool(ctx context.Context, name, dbPath, ddl string, queueSize int
 			_ = writeDB.Close()
 			return nil, fmt.Errorf("migrate console operation ownership: %w", err)
 		}
-	}
+		if err := migrateAssetAuthorityOwners(ctx, writeDB); err != nil {
+			_ = writeDB.Close()
+			return nil, fmt.Errorf("migrate asset authority ownership: %w", err)
+		}
 
+	}
 	readDB, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		_ = writeDB.Close()

@@ -10,6 +10,7 @@ export type Asset = {
   bindingVersion?: number | null;
   canBind?: boolean;
   canRevoke?: boolean;
+  canRegisterVersion?: boolean;
   grantState?: "granted" | "revoked";
   grantScope?: "restore_only";
   bindingReason?: string;

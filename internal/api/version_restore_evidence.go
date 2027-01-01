@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"automedia/internal/adapter/strm"
-	"automedia/internal/proxy"
 )
 
 var errVersionRestore = errors.New("无法核实两个版本的原始凭据、当前入口或目录；原文件已保留")
@@ -33,7 +32,7 @@ type versionRemoteObservation struct {
 	VerifiedBy                                 string
 	SeenAt                                     int64
 }
-type versionRule struct{ ID, Raw string }
+type versionRule struct{ ID, Raw, ScopeEvidence string }
 type versionQuery interface {
 	grantQuery
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
@@ -48,7 +47,10 @@ func (s *Server) readVersionAsset(ctx context.Context, q grantQuery, id string) 
 	if e != nil {
 		return a, e
 	}
-	if a.Provider != "pan115" || !a.ReceiptPresent || !a.ReceiptMatches || a.Size <= 0 || len(a.ReceiptDigest) != 64 {
+	if e = s.attachVersionCandidateEvidence(ctx, q, &a); e != nil {
+		return a, e
+	}
+	if a.Provider != "pan115" || a.Size <= 0 || len(versionProofDigest(a)) != 64 {
 		return a, errVersionRestore
 	}
 	return
@@ -57,20 +59,8 @@ func (s *Server) readVersionAsset(ctx context.Context, q grantQuery, id string) 
 // Recover exactly the old signed pointer; never invent a historical STRM
 // delivery observation. The immutable original digest must match the bytes.
 func (s *Server) versionOldBytes(a grantAsset) ([]byte, error) {
-	pc, e := s.grantIdentity(a)
-	if e != nil {
-		return nil, e
-	}
-	key, e := proxy.LoadSigningKey(s.assetGrant.keyPath)
-	if e != nil {
-		return nil, errVersionRestore
-	}
-	u, e := proxy.BuildSTRMURL(s.effectiveConfig.String("redirectBaseURL"), a.RemotePath, pc, s.assetGrant.drive, key)
-	if e != nil {
-		return nil, errVersionRestore
-	}
-	b := []byte(strings.TrimSpace(u) + "\n")
-	if digestString(string(b)) != a.ReceiptDigest {
+	b, e := s.potentialVersionBytes(a)
+	if e != nil || digestString(string(b)) != versionProofDigest(a) {
 		return nil, errVersionRestore
 	}
 	return b, nil
@@ -86,7 +76,7 @@ func (s *Server) versionPair(ctx context.Context, q versionQuery, oldID, current
 		return old, cur, e
 	}
 	if old.ID == cur.ID || old.Status != "replaced" || cur.Status != "active" || old.WorkID != cur.WorkID || old.EpisodeID != cur.EpisodeID ||
-		old.LocalPath != cur.LocalPath || old.RemotePath == cur.RemotePath || old.RemoteID == cur.RemoteID || old.ReceiptDigest == cur.ReceiptDigest {
+		old.LocalPath != cur.LocalPath || strings.EqualFold(old.RemotePath, cur.RemotePath) || old.RemoteID == cur.RemoteID || versionProofDigest(old) == versionProofDigest(cur) {
 		return old, cur, errVersionRestore
 	}
 	if _, e = s.grantIdentity(old); e != nil {
@@ -104,20 +94,18 @@ func (s *Server) versionPair(ctx context.Context, q versionQuery, oldID, current
 	if ver != expected || (st != "protected" && st != "kept" && st != "review") {
 		return old, cur, errVersionRestore
 	}
-	// Immutable history may reference the canonical path, but any different
-	// episode or third live file/alias is a conflict, not a candidate.
-	var clash bool
-	e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM historical_episode_protection WHERE work_id=? AND (season_number=0 OR season_number=? AND episode_number=?))
- OR EXISTS(SELECT 1 FROM media_asset WHERE id NOT IN(?,?) AND (lower(strm_path)=lower(?) OR provider=? AND remote_id IN(?,?) OR episode_id=? AND status='active'))
- OR EXISTS(SELECT 1 FROM asset_delivery_receipt WHERE asset_id NOT IN(?,?) AND (lower(strm_path)=lower(?) OR provider=? AND remote_id IN(?,?)))`,
-		old.WorkID, old.Season, old.Episode, old.ID, cur.ID, old.LocalPath, old.Provider, old.RemoteID, cur.RemoteID, old.EpisodeID,
-		old.ID, cur.ID, old.LocalPath, old.Provider, old.RemoteID, cur.RemoteID).Scan(&clash)
+	var hold bool
+	e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM historical_episode_protection WHERE work_id=? AND (season_number=0 OR season_number=? AND episode_number=?))`, old.WorkID, old.Season, old.Episode).Scan(&hold)
 	if e != nil {
 		return old, cur, e
 	}
-	if clash {
+	if hold {
 		return old, cur, errVersionRestore
 	}
+	if _, e = s.versionCohort(ctx, q, old, cur); e != nil {
+		return old, cur, e
+	}
+
 	return old, cur, nil
 }
 
@@ -137,15 +125,13 @@ func (s *Server) versionRuleSet(ctx context.Context, q versionQuery, a grantAsse
 		if json.Unmarshal([]byte(raw), &r) != nil || r.ID != k || r.Version < 1 {
 			return nil, "", errVersionRestore
 		}
-		kind, _ := r.Policy["kind"].(string)
-		tmdb, _ := r.Policy["tmdbId"].(float64)
-		if kind != a.Kind || tmdb != float64(a.TMDB) {
-			continue
+		covers, ev, e := ruleCoversVersion(ctx, q, r, a)
+		if e != nil {
+			return nil, "", e
 		}
-		if v := r.Policy["season"]; v != nil && a.Kind == "tv" && v != float64(a.Season) {
-			continue
+		if covers {
+			out = append(out, versionRule{k, raw, ev})
 		}
-		out = append(out, versionRule{k, raw})
 	}
 	if e = rows.Err(); e != nil {
 		return nil, "", e
@@ -258,7 +244,16 @@ func (s *Server) versionInFlight(ctx context.Context, episode string) error {
 	return nil
 }
 func (s *Server) versionAliases(ctx context.Context, q versionQuery, m versionManifest) error {
-	rows, e := q.QueryContext(ctx, "SELECT id,strm_path FROM media_asset WHERE id NOT IN(?,?) UNION ALL SELECT asset_id,strm_path FROM asset_delivery_receipt WHERE asset_id NOT IN(?,?)", m.Old.ID, m.Current.ID, m.Old.ID, m.Current.ID)
+	old, cur, e := s.versionPair(ctx, q, m.Old.ID, m.Current.ID, m.RecycleVersion)
+	if e != nil {
+		return e
+	}
+	allowed, e := s.versionCohort(ctx, q, old, cur)
+	if e != nil {
+		return e
+	}
+
+	rows, e := q.QueryContext(ctx, "SELECT id,strm_path FROM media_asset WHERE id NOT IN(?,?) UNION ALL SELECT asset_id,strm_path FROM asset_delivery_receipt WHERE asset_id NOT IN(?,?) UNION ALL SELECT asset_id,strm_path FROM version_candidate WHERE asset_id NOT IN(?,?)", m.Old.ID, m.Current.ID, m.Old.ID, m.Current.ID, m.Old.ID, m.Current.ID)
 	if e != nil {
 		return e
 	}
@@ -286,6 +281,9 @@ func (s *Server) versionAliases(ctx context.Context, q versionQuery, m versionMa
 		}
 		if !inRoot(m.Root, p, false) {
 			return errVersionRestore
+		}
+		if p == m.Path && allowed[id] {
+			continue
 		}
 		if strings.EqualFold(p, m.Path) {
 			return errVersionRestore
@@ -350,14 +348,14 @@ func (s *Server) versionPreviewManifest(ctx context.Context, oldID, curID string
 	}
 	defer f.Close()
 	stamp, e := f.Source()
-	if e != nil || stamp.SHA != cur.ReceiptDigest || stamp.File != g.FileIdentity {
+	if e != nil || stamp.SHA != versionProofDigest(cur) || stamp.File != g.FileIdentity {
 		return m, errVersionRestore
 	}
 	_, rs, e := s.versionRuleSet(ctx, q, old)
 	if e != nil {
 		return m, e
 	}
-	m = versionManifest{OldAssetStamp: grantStamp(old), CurrentAssetStamp: grantStamp(cur), Old: old, Current: cur, Grant: g, GrantVersion: grantVer, RecycleVersion: rev, RootID: root.ID, Root: root.Path, RootBinding: root.BindingVersion, Path: cur.LocalPath, Scan: ev.Complete.ID, RuleStamp: rs, CurrentStamp: stamp, OldDigest: old.ReceiptDigest}
+	m = versionManifest{OldAssetStamp: grantStamp(old), CurrentAssetStamp: grantStamp(cur), Old: old, Current: cur, Grant: g, GrantVersion: grantVer, RecycleVersion: rev, RootID: root.ID, Root: root.Path, RootBinding: root.BindingVersion, Path: cur.LocalPath, Scan: ev.Complete.ID, RuleStamp: rs, CurrentStamp: stamp, OldDigest: versionProofDigest(old)}
 	m.Old.Meta = ""
 	m.Current.Meta = ""
 	if e = s.versionAliases(ctx, q, m); e != nil {
@@ -398,13 +396,19 @@ func (s *Server) addVersionRestoreChoice(ctx context.Context, item map[string]an
 	if _, e = s.grantIdentity(cur); e != nil {
 		return
 	}
-	can := st == "granted" && grantVer >= 2 && strm.HasDedicatedLease(s.configuredLocalMediaRoot(ctx))
+	can := false
+	if st == "granted" && grantVer >= 2 && strm.HasDedicatedLease(s.configuredLocalMediaRoot(ctx)) {
+		if v, ok := item["version"].(int); ok {
+			_, err := s.versionPreviewManifest(ctx, oldID, id, v, grantVer)
+			can = err == nil
+		}
+	}
 	item["restoreChoice"] = map[string]any{"currentAssetId": id, "currentPath": currentPath, "grantVersion": grantVer, "grantState": st, "canPreview": can, "tmdbId": old.TMDB, "kind": old.Kind, "season": old.Season}
 	switch {
 	case st != "granted":
 		item["restoreReason"] = "先在洗版中心核验并授权当前文件"
 	case !can:
-		item["restoreReason"] = "需要核实独占媒体目录"
+		item["restoreReason"] = "需核实原版本、当前授权与独占媒体目录"
 	default:
 		item["restoreReason"] = "可核验旧版；确认后仍会逐文件核对云端凭据"
 	}

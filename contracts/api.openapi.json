@@ -23410,6 +23410,9 @@
           },
           "confirm": {
             "type": "boolean"
+          },
+          "ticket": {
+            "type": "string"
           }
         }
       },
@@ -23517,6 +23520,159 @@
                 "type": "string"
               }
             }
+          }
+        }
+      },
+      "VersionCandidatePreviewRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "fileId",
+          "grantVersion"
+        ],
+        "properties": {
+          "fileId": {
+            "type": "string",
+            "pattern": "^[0-9]{1,24}$"
+          },
+          "grantVersion": {
+            "type": "integer",
+            "minimum": 2
+          }
+        }
+      },
+      "VersionCandidateCommand": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "digest",
+          "confirm"
+        ],
+        "properties": {
+          "operationId": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "confirm": {
+            "type": "boolean"
+          }
+        }
+      },
+      "VersionCandidateReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "digest",
+          "state",
+          "currentAssetId",
+          "candidateAssetId",
+          "remoteId",
+          "remotePath",
+          "size",
+          "season",
+          "episode",
+          "grantVersion",
+          "expiresAt",
+          "evidenceSource",
+          "cloudMoved"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "currentAssetId": {
+            "type": "string"
+          },
+          "candidateAssetId": {
+            "type": "string"
+          },
+          "remoteId": {
+            "type": "string"
+          },
+          "remotePath": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "season": {
+            "type": "integer"
+          },
+          "episode": {
+            "type": "integer"
+          },
+          "grantVersion": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "registered",
+              "cancelled"
+            ]
+          },
+          "evidenceSource": {
+            "type": "string",
+            "const": "operator_selected_file"
+          },
+          "cloudMoved": {
+            "type": "boolean",
+            "const": false
+          }
+        }
+      },
+      "VersionRestoreActionPreviewRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "digest",
+          "action"
+        ],
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "cancel",
+              "reconcile"
+            ]
+          }
+        }
+      },
+      "VersionRestoreActionTicket": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ticket",
+          "expiresAt",
+          "action"
+        ],
+        "properties": {
+          "ticket": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "cancel",
+              "reconcile"
+            ]
           }
         }
       }
@@ -36795,6 +36951,240 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/VersionRestoreCommand"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/upgrade-assets/{key}/version-candidates/preview": {
+      "post": {
+        "operationId": "version_candidate_preview",
+        "summary": "version_candidate_preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Evidence-bound operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionCandidateReceipt"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Could not verify result"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VersionCandidatePreviewRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/upgrade-assets/{key}/version-candidates/register": {
+      "post": {
+        "operationId": "version_candidate_register",
+        "summary": "version_candidate_register",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Evidence-bound operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionCandidateReceipt"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Could not verify result"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VersionCandidateCommand"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/upgrade-assets/{key}/version-candidates/operations/{operation_id}": {
+      "get": {
+        "operationId": "version_candidate_receipt",
+        "summary": "version_candidate_receipt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Evidence-bound operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionCandidateReceipt"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Could not verify result"
+          }
+        }
+      }
+    },
+    "/api/v1/upgrade-assets/{key}/version-candidates/operations/{operation_id}/cancel": {
+      "post": {
+        "operationId": "version_candidate_cancel",
+        "summary": "version_candidate_cancel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Evidence-bound operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionCandidateReceipt"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Could not verify result"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VersionCandidateCommand"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/recycle-entries/{key}/version-operations/{operation_id}/action-preview": {
+      "post": {
+        "operationId": "version_restore_action_preview",
+        "summary": "version_restore_action_preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Evidence-bound operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionRestoreActionTicket"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Could not verify result"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VersionRestoreActionPreviewRequest"
               }
             }
           }

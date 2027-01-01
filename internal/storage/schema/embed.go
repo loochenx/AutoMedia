@@ -49,3 +49,6 @@ var PlayerSubscriptions string
 
 //go:embed asset_restore.sql
 var AssetRestore string
+
+//go:embed version_candidate.sql
+var VersionCandidate string

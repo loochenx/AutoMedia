@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -16,33 +15,37 @@ import (
 )
 
 type versionOperation struct {
-	ID, Actor, Principal, Digest, State, Raw, Observation, StageRaw string
-	Expiry                                                          int64
-	Manifest                                                        versionManifest
-	Stage                                                           strm.Fingerprint
+	ID, Actor, Owner, Principal, Digest, State, Raw, Observation, StageRaw, Ticket string
+	Expiry                                                                         int64
+	Manifest                                                                       versionManifest
+	Stage                                                                          strm.Fingerprint
 }
 
 const versionTTL = 5 * time.Minute
 
 func (s *Server) versionReadable(r *http.Request) bool {
-	return s.v6 != nil && !s.v6.authDisabled && s.store != nil && s.store.Core != nil && consolePrincipal(r).Username != ""
+	return s.v6 != nil && !s.v6.authDisabled && s.store != nil && s.store.Core != nil && consoleOwner(r) == consoleOwnerID
 }
 func (s *Server) registerVersionRestoreRoutes() {
 	base := "/api/v1/recycle-entries/{key}"
 	for route, h := range map[string]http.HandlerFunc{
 		"POST " + base + "/version-preview": s.versionPreview, "POST " + base + "/version-restore": s.versionConfirm,
-		"GET " + base + "/version-operations/{operation_id}":            s.versionReceipt,
-		"POST " + base + "/version-operations/{operation_id}/reconcile": s.versionReconcile,
-		"POST " + base + "/version-operations/{operation_id}/cancel":    s.versionCancel,
+		"GET " + base + "/version-operations/{operation_id}":                 s.versionReceipt,
+		"POST " + base + "/version-operations/{operation_id}/reconcile":      s.versionReconcile,
+		"POST " + base + "/version-operations/{operation_id}/cancel":         s.versionCancel,
+		"POST " + base + "/version-operations/{operation_id}/action-preview": s.versionActionPreview,
 	} {
 		s.mux.HandleFunc(route, s.withV6Auth(h))
 	}
 }
-func (s *Server) versionLoad(ctx context.Context, q grantQuery, actor, id, old string) (v versionOperation, e error) {
+func (s *Server) versionLoad(ctx context.Context, q grantQuery, owner, id, old string) (v versionOperation, e error) {
 	v.ID = id
-	e = q.QueryRowContext(ctx, `SELECT actor,principal,digest,state,manifest,observation_json,stage_json,expiry FROM asset_restore_operation
- WHERE id=? AND (?='' OR actor=?) AND old_asset=?`, id, actor, actor, old).
-		Scan(&v.Actor, &v.Principal, &v.Digest, &v.State, &v.Raw, &v.Observation, &v.StageRaw, &v.Expiry)
+	if owner != consoleOwnerID {
+		return v, sql.ErrNoRows
+	}
+	e = q.QueryRowContext(ctx, `SELECT actor,owner_id,principal,digest,state,manifest,observation_json,stage_json,expiry FROM asset_restore_operation
+ WHERE id=? AND owner_id=? AND old_asset=?`, id, owner, old).
+		Scan(&v.Actor, &v.Owner, &v.Principal, &v.Digest, &v.State, &v.Raw, &v.Observation, &v.StageRaw, &v.Expiry)
 	if e != nil {
 		return
 	}
@@ -120,8 +123,11 @@ func (s *Server) versionPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	raw, _ := json.Marshal(m)
-	v := versionOperation{ID: randomHex(16), Actor: consolePrincipal(r).Username, Principal: configOwner(r), Digest: digestString(string(raw)), State: "preview", Raw: string(raw), Expiry: time.Now().Add(versionTTL).Unix(), Manifest: m}
+	v := versionOperation{ID: randomHex(16), Actor: consolePrincipal(r).Username, Owner: consoleOwner(r), Principal: configOwner(r), Digest: digestString(string(raw)), State: "preview", Raw: string(raw), Expiry: time.Now().Add(versionTTL).Unix(), Manifest: m}
 	e = s.store.Core.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		if !consoleOwnerCurrent(c, tx) {
+			return errVersionRestore
+		}
 		if e := s.versionManifestMatches(c, tx, m); e != nil {
 			return e
 		}
@@ -137,8 +143,8 @@ func (s *Server) versionPreview(w http.ResponseWriter, r *http.Request) {
 		if e := tx.QueryRowContext(c, "SELECT count(*) FROM asset_restore_operation WHERE state='preview'").Scan(&n); e != nil || n >= 128 {
 			return errVersionBusy
 		}
-		_, e := tx.ExecContext(c, `INSERT INTO asset_restore_operation(id,actor,principal,root,path,old_asset,current_asset,manifest,digest,state,expiry,updated)
-  VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, v.ID, v.Actor, v.Principal, m.Root, m.Path, m.Old.ID, m.Current.ID, v.Raw, v.Digest, v.State, v.Expiry, time.Now().Unix())
+		_, e := tx.ExecContext(c, `INSERT INTO asset_restore_operation(id,actor,owner_id,principal,root,path,old_asset,current_asset,manifest,digest,state,expiry,updated)
+  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, v.ID, v.Actor, v.Owner, v.Principal, m.Root, m.Path, m.Old.ID, m.Current.ID, v.Raw, v.Digest, v.State, v.Expiry, time.Now().Unix())
 		return e
 	})
 	if e != nil {
@@ -152,6 +158,7 @@ type versionCommand struct {
 	OperationID string `json:"operationId"`
 	Digest      string `json:"digest"`
 	Confirm     bool   `json:"confirm"`
+	Ticket      string `json:"ticket,omitempty"`
 }
 
 func (s *Server) versionRequest(w http.ResponseWriter, r *http.Request, requireConfirm bool) (versionOperation, bool) {
@@ -171,11 +178,8 @@ func (s *Server) versionRequest(w http.ResponseWriter, r *http.Request, requireC
 		grantError(w, errVersionRestore)
 		return versionOperation{}, false
 	}
-	actor := consolePrincipal(r).Username
-	if strings.HasSuffix(r.URL.Path, "/reconcile") {
-		actor = ""
-	}
-	v, e := s.versionLoad(r.Context(), s.store.Core.ReadDB(), actor, id, r.PathValue("key"))
+	v, e := s.versionLoad(r.Context(), s.store.Core.ReadDB(), consoleOwner(r), id, r.PathValue("key"))
+	v.Ticket = req.Ticket
 	if e != nil || req.Digest != v.Digest {
 		grantError(w, errVersionRestore)
 		return v, false
@@ -187,7 +191,7 @@ func (s *Server) versionReceipt(w http.ResponseWriter, r *http.Request) {
 		grantError(w, errGrantNotReady)
 		return
 	}
-	v, e := s.versionLoad(r.Context(), s.store.Core.ReadDB(), "", r.PathValue("operation_id"), r.PathValue("key"))
+	v, e := s.versionLoad(r.Context(), s.store.Core.ReadDB(), consoleOwner(r), r.PathValue("operation_id"), r.PathValue("key"))
 	if e != nil {
 		grantError(w, e)
 		return
@@ -203,11 +207,14 @@ func (s *Server) versionCancel(w http.ResponseWriter, r *http.Request) {
 		s.versionReply(w, r, v)
 		return
 	}
-	if v.State != "preview" || v.Principal != configOwner(r) {
+	if v.State != "preview" {
 		grantError(w, errVersionRestore)
 		return
 	}
 	e := s.store.Core.Write(r.Context(), func(c context.Context, tx *sql.Tx) error {
+		if e := consumeVersionTicket(c, tx, v, r, "cancel"); e != nil {
+			return e
+		}
 		x, e := tx.ExecContext(c, "UPDATE asset_restore_operation SET state='cancelled',updated=? WHERE id=? AND state='preview'", time.Now().Unix(), v.ID)
 		return qCAS(e, x)
 	})
@@ -288,7 +295,7 @@ func (s *Server) versionConfirm(w http.ResponseWriter, r *http.Request) {
 	m := v.Manifest
 	f, e := s.versionOpen(ctx, m)
 	if e != nil {
-		if current, err := s.versionLoad(ctx, s.store.Core.ReadDB(), v.Actor, v.ID, m.Old.ID); err == nil && current.State != "preview" {
+		if current, err := s.versionLoad(ctx, s.store.Core.ReadDB(), v.Owner, v.ID, m.Old.ID); err == nil && current.State != "preview" {
 			s.versionReply(w, r, current)
 			return
 		}
@@ -316,6 +323,9 @@ func (s *Server) versionConfirm(w http.ResponseWriter, r *http.Request) {
 	// A risk/transient outcome leaves a terminal not-executed receipt and
 	// requires a new explicit preview; repeated clicks never query again.
 	e = s.store.Core.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		if !consoleOwnerCurrent(c, tx) {
+			return errVersionRestore
+		}
 		if _, e := s.versionPreflight(c, tx, m, f, v.ID); e != nil {
 			return e
 		}
@@ -409,7 +419,7 @@ func (s *Server) versionFinish(ctx context.Context, v versionOperation, f *strm.
 			return e
 		}
 		var subject, digest string
-		e := tx.QueryRowContext(c, `SELECT a.subject_json,a.evidence_digest FROM asset_authority a JOIN asset_authority_event b ON b.asset_id=a.asset_id AND b.version=a.version AND b.evidence_digest=a.evidence_digest AND b.subject_json=a.subject_json AND b.verb='grant' WHERE a.asset_id=? AND a.version=? AND a.state='granted' AND a.scope='restore_only'`, m.Current.ID, m.GrantVersion).Scan(&subject, &digest)
+		e := tx.QueryRowContext(c, `SELECT a.subject_json,a.evidence_digest FROM asset_authority a JOIN asset_authority_event b ON b.asset_id=a.asset_id AND b.version=a.version AND b.evidence_digest=a.evidence_digest AND b.subject_json=a.subject_json AND b.verb='grant' AND b.owner_id='console/singleton/1' WHERE a.asset_id=? AND a.version=? AND a.state='granted' AND a.scope='restore_only'`, m.Current.ID, m.GrantVersion).Scan(&subject, &digest)
 		if e != nil || digestString(subject) != digest || digest != grantDigest(m.Grant) {
 			return errVersionRestore
 		}
@@ -501,6 +511,10 @@ func (s *Server) versionReconcile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !consoleOwnerCurrent(r.Context(), s.store.Core.ReadDB()) {
+		grantError(w, errVersionRestore)
+		return
+	}
 	if v.State != "review" && v.State != "executing" {
 		s.versionReply(w, r, v)
 		return
@@ -513,6 +527,10 @@ func (s *Server) versionReconcile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
+	if e = s.store.Core.Write(ctx, func(c context.Context, tx *sql.Tx) error { return consumeVersionTicket(c, tx, v, r, "reconcile") }); e != nil {
+		grantError(w, e)
+		return
+	}
 	state := f.VersionState(v.ID, m.CurrentStamp, v.Stage)
 	if e = f.SyncDirs(); e != nil {
 		grantError(w, e)
@@ -582,7 +600,7 @@ func revokeSwitchedGrant(ctx context.Context, tx *sql.Tx, v versionOperation, id
 	// stand-alone user revoke command. Original grant and its evidence survive.
 	actor := "version_restore:" + verifiedBy
 	op := "restore_" + v.ID + "_" + digestString(id)[:12]
-	_, e = tx.ExecContext(ctx, `INSERT INTO asset_authority_event(actor,operation_id,asset_id,verb,request_digest,version,state,scope,evidence_digest,subject_json,created_at)
-   VALUES(?,?,?,'revoke',?,?,'revoked','restore_only',?,?,?)`, actor, op, id, why, version+1, digest, subject, now)
+	_, e = tx.ExecContext(ctx, `INSERT INTO asset_authority_event(actor,owner_id,operation_id,asset_id,verb,request_digest,version,state,scope,evidence_digest,subject_json,created_at)
+   VALUES(?,?,?,?,'revoke',?,?,'revoked','restore_only',?,?,?)`, actor, v.Owner, op, id, why, version+1, digest, subject, now)
 	return e
 }

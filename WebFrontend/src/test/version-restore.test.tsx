@@ -31,7 +31,8 @@ it("已受理不冒充成功，待核实操作仅通过原编号核对",async()=
  let verified=false;const mutations:string[]=[];
  vi.stubGlobal("fetch",async(input:RequestInfo|URL,init:RequestInit)=>{
   const path=String(input);
-  if(path.endsWith("/reconcile")){mutations.push(path);verified=true;expect(JSON.parse(String(init.body))).toEqual({digest:plan.digest,confirm:true});}
+  if(path.endsWith("/action-preview")){expect(JSON.parse(String(init.body))).toEqual({digest:plan.digest,action:"reconcile"});return Response.json({ticket:"fresh-session-ticket",action:"reconcile"});}
+  if(path.endsWith("/reconcile")){mutations.push(path);verified=true;expect(JSON.parse(String(init.body))).toEqual({digest:plan.digest,confirm:true,ticket:"fresh-session-ticket"});}
   return Response.json({...plan,state:verified?"restored":"review",...(verified?{result:{activeAssetId:"old",preservedAssetId:"cur",protectedBackup:true,pausedRules:[],isCurrent:true}}:{})});
  });
  render(<QueryClientProvider client={qc()}><VersionRestoreReceipt entry="old" operation="operation" onBack={()=>{}}/></QueryClientProvider>);

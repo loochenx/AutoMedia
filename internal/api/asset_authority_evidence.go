@@ -50,6 +50,7 @@ type grantAsset struct {
 	Size                                                                                                          int64
 	ReceiptPresent, ReceiptMatches                                                                                bool
 	ReceiptDigest                                                                                                 string
+	VersionCandidateDigest                                                                                        string `json:",omitempty"`
 }
 
 type grantSubject struct {
@@ -96,6 +97,10 @@ func (s *Server) readGrantAsset(ctx context.Context, q grantQuery, id string) (a
 	if conflict {
 		return a, errGrantProtected
 	}
+	if err = s.attachVersionCandidateEvidence(ctx, q, &a); err != nil {
+		return a, err
+	}
+
 	if a.Status != "active" || a.Provider != "pan115" || a.TMDB <= 0 || a.RemoteID == "" || a.LocalPath == "" ||
 		(a.Kind == "tv" && (a.Season <= 0 || a.Episode <= 0)) || (a.Kind == "movie" && (a.Season != 0 || a.Episode != 0)) ||
 		(a.ReceiptPresent && !a.ReceiptMatches) {
@@ -278,7 +283,7 @@ func (s *Server) grantLocalProof(root persistedAssetRoot, a grantAsset, pc strin
 		!proxy.VerifyRedirectSignature(a.RemotePath, pc, s.assetGrant.drive, q.Get("sig"), key) {
 		return obs, errGrantEvidence
 	}
-	if a.ReceiptPresent && obs.Digest != a.ReceiptDigest {
+	if (a.ReceiptPresent && obs.Digest != a.ReceiptDigest) || (a.VersionCandidateDigest != "" && obs.Digest != a.VersionCandidateDigest) {
 		return obs, errGrantEvidence
 	}
 	return obs, nil
@@ -337,7 +342,7 @@ func (s *Server) checkAssetAuthorityForRestore(ctx context.Context, q grantQuery
 		return sub, errGrantStale
 	}
 	var valid bool
-	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM asset_authority_event WHERE asset_id=? AND version=? AND verb='grant' AND state='granted' AND scope='restore_only' AND evidence_digest=? AND subject_json=?)`, id, expected, digest, raw).Scan(&valid)
+	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM asset_authority_event WHERE asset_id=? AND version=? AND owner_id='console/singleton/1' AND verb='grant' AND state='granted' AND scope='restore_only' AND evidence_digest=? AND subject_json=?)`, id, expected, digest, raw).Scan(&valid)
 	if err != nil {
 		return sub, err
 	}

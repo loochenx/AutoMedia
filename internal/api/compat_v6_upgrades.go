@@ -62,6 +62,7 @@ func (s *Server) registerV6UpgradeAndStorageRoutes() {
 	s.mux.HandleFunc("POST /api/v1/upgrade-assets/{key}/bind", s.withV6Auth(s.handleV6UpgradeAssetBind))
 	s.registerAssetGrantRoutes()
 	s.registerVersionRestoreRoutes()
+	s.registerVersionCandidateRoutes()
 	s.mux.HandleFunc("GET /api/v1/upgrade-rules", s.withV6Auth(s.handleV6UpgradeRulesList))
 	s.mux.HandleFunc("POST /api/v1/upgrade-rules", s.withV6Auth(s.handleV6UpgradeRuleCreate))
 	s.mux.HandleFunc("PATCH /api/v1/upgrade-rules/{key}", s.withV6Auth(s.handleV6UpgradeRulePatch))
@@ -168,6 +169,13 @@ func (s *Server) handleV6UpgradeAssets(w http.ResponseWriter, r *http.Request) {
 		item := map[string]any{"declaredOwnership": emptyToNil(declared), "id": id, "versionId": id, "bindingVersion": nil, "hasReceipt": receipt, "canBind": false, "ownership": "unknown", "path": path,
 			"identity": map[string]any{"kind": kind, "tmdb_id": tmdbID, "season": season}}
 		s.addAssetAuthorityView(item, originalAccount, grantVersion, grantState)
+		if grantState == "granted" && grantVersion >= 2 && s.assetGrant.verifier != nil && consoleOwner(r) == consoleOwnerID {
+			if _, _, e := s.candidateCurrent(r.Context(), s.store.Core.ReadDB(), id, grantVersion); e == nil {
+				item["canRegisterVersion"] = true
+			} else {
+				item["bindingReason"] = "当前授权或文件证据需重新核验；可撤销后重新授权"
+			}
+		}
 		items = append(items, item)
 	}
 	if rows.Err() != nil {
@@ -931,9 +939,14 @@ func (s *Server) queryRecycleItems(ctx context.Context, keyword, stateFilter, en
 		}
 		if status == "replaced" && ver > 0 && (st == "protected" || st == "kept" || st == "review") {
 			s.addVersionRestoreChoice(ctx, item, id)
-			var pending string
-			if e := s.store.Core.ReadDB().QueryRowContext(ctx, "SELECT id FROM asset_restore_operation WHERE old_asset=? AND state IN('executing','review') ORDER BY updated DESC LIMIT 1", id).Scan(&pending); e == nil && pending != "" {
-				item["pendingVersionOperation"] = pending
+			var pending, owner string
+			if e := s.store.Core.ReadDB().QueryRowContext(ctx, "SELECT id,owner_id FROM asset_restore_operation WHERE old_asset=? AND state IN('executing','review') ORDER BY updated DESC LIMIT 1", id).Scan(&pending, &owner); e == nil && pending != "" {
+				if owner != "" && owner == consoleOwnerContext(ctx) {
+					item["pendingVersionOperation"] = pending
+				} else {
+					delete(item, "restoreChoice")
+					item["restoreReason"] = "存在无法核实所有者的历史恢复操作，原文件受保护"
+				}
 				item["canKeep"] = false
 				item["canRestore"] = false
 			}

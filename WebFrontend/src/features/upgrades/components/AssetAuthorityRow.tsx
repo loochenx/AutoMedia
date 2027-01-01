@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { api } from "../../../api";
+import { VersionCandidateAction } from "./VersionCandidateAction";
 import { createRequestId } from "../../../requestId";
 import { type Asset, UPGRADE_API_BASE, assetOwnershipLabel } from "../model/upgradeModel";
 
@@ -62,6 +63,7 @@ export function AssetAuthorityRow({asset, disabled}: {asset: Asset; disabled: bo
     {asset.bindingReason && <small className="muted">{asset.bindingReason}</small>}
     {asset.canBind === true && version && !preview && !revoke && <Button variant="outline" disabled={disabled || pending} onClick={start}>核验并授权</Button>}
     {asset.canRevoke === true && version && !revoke && <Button variant="outline" disabled={disabled || pending} onClick={() => {setRevoke(true);setPreview(null);setError("");setCommand(null);setReceipt(null);}}>撤销授权</Button>}
+    {asset.canRegisterVersion===true && <VersionCandidateAction asset={asset} disabled={disabled||pending} />}
     {preview && current && <div>
       <p>{preview.title} {preview.episode>0 && `· 第 ${preview.season} 季第 ${preview.episode} 集`}</p>
       <p>{preview.remotePath}</p>

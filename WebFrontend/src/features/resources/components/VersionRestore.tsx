@@ -80,7 +80,10 @@ export function VersionRestoreReceipt({entry,operation,onBack}:{entry:string;ope
  const reconcile=async(cancel=false)=>{
   if(!p||busy)return;setBusy(true);setErr("");
   try{
-    await send<VersionPlan>(path+(cancel?"/cancel":"/reconcile"),{digest:p.digest,confirm:!cancel});
+    const action=cancel?"cancel":"reconcile";
+    const ticket=await send<{ticket:string;action:string}>(path+"/action-preview",{digest:p.digest,action});
+    if(!ticket.ticket||ticket.action!==action)throw Error("新操作凭据未核实");
+    await send<VersionPlan>(path+"/"+action,{digest:p.digest,confirm:!cancel,ticket:ticket.ticket});
     await qc.invalidateQueries({queryKey:["resource-storage"]});
     await qc.invalidateQueries({queryKey:["upgrade"]});
   }catch(e){setErr(e instanceof Error?e.message:"无法核对");}

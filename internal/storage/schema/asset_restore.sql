@@ -70,3 +70,14 @@ CREATE TRIGGER IF NOT EXISTS asset_restore_manifest_no_update BEFORE UPDATE OF a
  BEGIN SELECT RAISE(ABORT,'restore manifest immutable'); END;
 CREATE TRIGGER IF NOT EXISTS asset_restore_no_remove_admitted BEFORE DELETE ON asset_restore_operation
  WHEN OLD.state<>'preview' BEGIN SELECT RAISE(ABORT,'restore history retained'); END;
+CREATE TABLE IF NOT EXISTS asset_restore_action_ticket(
+ id TEXT PRIMARY KEY, op TEXT NOT NULL REFERENCES asset_restore_operation(id),
+ owner_id TEXT NOT NULL, actor TEXT NOT NULL, principal TEXT NOT NULL,
+ action TEXT NOT NULL CHECK(action IN('cancel','reconcile')), expected_state TEXT NOT NULL,
+ digest TEXT NOT NULL CHECK(length(digest)=64), expiry INTEGER NOT NULL, consumed_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS asset_restore_action_expiry ON asset_restore_action_ticket(op,expiry);
+CREATE TRIGGER IF NOT EXISTS asset_restore_action_fixed BEFORE UPDATE OF op,owner_id,actor,principal,action,expected_state,digest,expiry ON asset_restore_action_ticket
+ BEGIN SELECT RAISE(ABORT,'immutable version action ticket'); END;
+CREATE TRIGGER IF NOT EXISTS asset_restore_action_no_delete_used BEFORE DELETE ON asset_restore_action_ticket
+ WHEN OLD.consumed_at<>0 BEGIN SELECT RAISE(ABORT,'version action audit retained'); END;
