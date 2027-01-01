@@ -16,7 +16,7 @@
 | GET | /api/v1/subscribe/user/{username} | 对应设备自己的当前订阅列表；其他用户名为空 |
 | POST | /api/v1/subscribe/ | 保存本人声明 / 恢复本人取消的声明；返回 success 和稳定整数 id；附本地 receiptId、subscriptionStatus |
 | GET | /api/v1/subscribe/media/tmdb:{id}?season=N | 当前本人订阅，未找到沿用 id=null 旧合同 |
-| DELETE | /api/v1/subscribe/media/tmdb:{id}?season=N | 仅启用取消权限后可取消本设备未被管理员接管的声明；重复取消/不可见订阅均保持无副作用 |
+| DELETE | /api/v1/subscribe/media/tmdb:{id}?season=N | 仅启用取消权限后可取消本设备未被管理员接管的声明；有自身取消回执的重复取消幂等成功；不存在与非本人统一404且无副作用 |
 
 POST 只接受 `media_source=themoviedb`、正整数 media_id、可选一致 tmdbid、name（展示）、中文电影/电视剧、可选四位字符串 year、电视剧显式 season。电影不接受季；电视无法省略季。当前 Go 的统一模型按数字主 TMDB ID 唯一，发生同号类型冲突时拒绝。活动别名必须有完整、本地证据覆盖且唯一的明确季映射；历史、撤销、部分/冲突编号不用于推断。TV S00 在有本地有效编号的情况下独立支持，不等同于电影或全季。
 

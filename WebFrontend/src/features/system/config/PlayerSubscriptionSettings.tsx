@@ -1,5 +1,8 @@
 import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Input } from "@/components/ui/input";
+import { NativeCheckbox } from "@/components/ui/checkbox";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../../../api";
@@ -51,14 +54,14 @@ export function PlayerSubscriptionSettings() {
           >{value.enabled?"停用订阅":"启用订阅"}</Button>
           {(value.storedEnabled || value.storedAllowRemove) && !value.enabled && <Button variant="outline" type="button" disabled={disabled} onClick={()=>void save(false,false,false)}>关闭旧版开关</Button>}
         </div>
-        <label><input type="checkbox" checked={value.allowRemove} disabled={disabled||!value.enabled} onChange={e=>void save(true,e.target.checked,value.autoFollow)} /> 允许取消自己添加的订阅</label>
-        <label><input type="checkbox" checked={value.autoFollow} disabled={disabled||!value.enabled} onChange={e=>e.target.checked?setConfirm({label:"允许播放器新增已核实作品的自动追更？",run:async()=>{await save(true,value.allowRemove,true);}}):void save(true,value.allowRemove,false)} /> 新订阅自动追更（仅已核实的作品）</label>
+        <Label className="row-actions"><NativeCheckbox checked={value.allowRemove} disabled={disabled||!value.enabled} onChange={e=>void save(true,e.target.checked,value.autoFollow)} /> 允许取消自己添加的订阅</Label>
+        <Label className="row-actions"><NativeCheckbox checked={value.autoFollow} disabled={disabled||!value.enabled} onChange={e=>e.target.checked?setConfirm({label:"允许播放器新增已核实作品的自动追更？",run:async()=>{await save(true,value.allowRemove,true);}}):void save(true,value.allowRemove,false)} /> 新订阅自动追更（仅已核实的作品）</Label>
         {!value.autoFollow && <p>播放器新增订阅默认暂停，可在订阅页启用。</p>}
         {value.lastReceipt && <p>最近操作：{({create:"新增",restore:"恢复",cancel:"取消"} as Record<string,string>)[value.lastReceipt.action] ?? "变更"}订阅 · {value.lastReceipt.projected?"已记录":"记录待同步"}</p>}
         <h3>播放器账号</h3>
         <div className="row-actions">
-          <label htmlFor="player-username">账号名</label>
-          <input id="player-username" value={username} autoComplete="off" placeholder="例如 living-room" onChange={e=>setUsername(e.target.value)} />
+          <Label htmlFor="player-username">账号名</Label>
+          <Input className="max-w-xs" id="player-username" value={username} autoComplete="off" placeholder="例如 living-room" onChange={e=>setUsername(e.target.value)} />
           <Button disabled={disabled||! /^[A-Za-z0-9_.-]{3,64}$/.test(username)} onClick={()=>void action.run(async()=>{
             const v=await api<DeviceSecret>(path+"/devices",{method:"POST",body:JSON.stringify({username})});
             setSecret(v);setUsername("");await refreshDevices();

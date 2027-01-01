@@ -121,7 +121,10 @@ func TestPlayerSubscriptionSettingsHTTPBoundary(t *testing.T) {
 		t.Fatal("unexpected acquisition", e)
 	}
 	req("POST", "/api/v1/subscribe/", payload, 409, tok2)
-	req("DELETE", lookup, "", 200, tok2)
+	absent := req("DELETE", "/api/v1/subscribe/media/tmdb:99999?season=1", "", 404, tok2)
+	if other := req("DELETE", lookup, "", 404, tok2); other != absent {
+		t.Fatal("unowned and absent subscription responses differ")
+	}
 	count("SELECT count(*) FROM subscription WHERE status='archived'", 0)
 	if decode(req("GET", lookup, "", 200, tok2))["id"] != nil {
 		t.Fatal("other device visibility")

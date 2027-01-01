@@ -63,7 +63,7 @@ func (s *Server) sendPlayerSettings(w http.ResponseWriter, r *http.Request, cfg 
 	var receipt any
 	var id, verb, status, created string
 	var projected bool
-	err = s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT id,verb,subscription_status,created_at,projected FROM player_command ORDER BY created_at DESC,id DESC LIMIT 1`).Scan(&id, &verb, &status, &created, &projected)
+	err = s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT id,verb,subscription_status,created_at,projected FROM player_command ORDER BY rowid DESC LIMIT 1`).Scan(&id, &verb, &status, &created, &projected)
 	if err == nil {
 		receipt = map[string]any{"id": id, "action": verb, "subscriptionStatus": status, "createdAt": created, "projected": projected}
 	} else if !errors.Is(err, sql.ErrNoRows) {

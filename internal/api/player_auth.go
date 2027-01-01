@@ -28,6 +28,7 @@ var errPlayerDenied = errors.New("player denied")
 var errPlayerConflict = errors.New("player conflict")
 var errPlayerRate = errors.New("player rate limit")
 var errPlayerInput = errors.New("player invalid input")
+var errPlayerNotFound = errors.New("player subscription not found")
 
 type playerCredential struct {
 	ID, Username   string
@@ -72,6 +73,8 @@ func playerError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errPlayerAuth), errors.Is(err, sql.ErrNoRows):
 		WriteJSON(w, 401, map[string]string{"detail": "播放器登录无效或未启用"})
+	case errors.Is(err, errPlayerNotFound):
+		WriteJSON(w, 404, map[string]string{"detail": "未找到可操作的播放器订阅"})
 	case errors.Is(err, errPlayerDenied):
 		WriteJSON(w, 403, map[string]string{"detail": "无权执行该播放器操作"})
 	case errors.Is(err, errPlayerRate):

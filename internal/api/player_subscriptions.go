@@ -230,7 +230,7 @@ func (s *Server) handlePlayerCreate(w http.ResponseWriter, r *http.Request) {
 			ext = p.ID
 			if p.Status != "archived" {
 				status = p.Status
-				err = tx.QueryRowContext(ctx, `SELECT id FROM player_command WHERE subscription_id=? AND principal_id=? ORDER BY created_at DESC,id DESC LIMIT 1`, existing, a.ID).Scan(&cmd)
+				err = tx.QueryRowContext(ctx, `SELECT id FROM player_command WHERE subscription_id=? AND principal_id=? ORDER BY rowid DESC LIMIT 1`, existing, a.ID).Scan(&cmd)
 				return err
 			}
 			if !p.Cancelled {
@@ -315,14 +315,14 @@ func (s *Server) handlePlayerRemove(w http.ResponseWriter, r *http.Request) {
 		}
 		scope, err := resolvePlayerScope(ctx, tx, i)
 		if playerScopeNotFound(err) {
-			return nil
+			return errPlayerNotFound
 		}
 		if err != nil {
 			return err
 		}
 		p, err := scanPlayerSubscription(tx.QueryRowContext(ctx, playerSelect+` WHERE w.id=? AND s.season_number IS ? AND o.principal_id=?`, scope.work, nullSeason(scope.season), a.ID))
 		if playerScopeNotFound(err) {
-			return nil
+			return errPlayerNotFound
 		}
 		if err != nil {
 			return err
@@ -332,6 +332,14 @@ func (s *Server) handlePlayerRemove(w http.ResponseWriter, r *http.Request) {
 		}
 		if p.Status == "archived" {
 			if p.Cancelled {
+				var verb, status string
+				err = tx.QueryRowContext(ctx, `SELECT verb,subscription_status FROM player_command WHERE subscription_id=? AND principal_id=? ORDER BY rowid DESC LIMIT 1`, p.Sub, a.ID).Scan(&verb, &status)
+				if err != nil {
+					return err
+				}
+				if verb != "cancel" || status != "archived" {
+					return errPlayerConflict
+				}
 				return nil
 			}
 			return errPlayerConflict
