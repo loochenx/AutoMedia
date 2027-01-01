@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"automedia/internal/adapter/tmdb"
+	"automedia/internal/runtime/airing"
 	"automedia/internal/runtime/orchestrator"
 )
 
@@ -58,45 +59,120 @@ func (s *Server) handleV6EpisodeIdentitySync(w http.ResponseWriter, r *http.Requ
 func (s *Server) refreshIdentityMetadata(ctx context.Context, client *tmdb.Client, id int) (any, error) {
 	c, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	invalid := errors.New("TMDB 未返回完整的原生季集资料，未修改记录")
-	d, err := client.TVDetails(c, id, true)
+	invalid := errors.New("原生季集资料缺失或冲突，未修改记录")
+	protectedOnly := errors.New("全部分集受历史保护，未修改资料")
+	// Resolve and freeze the local native/alias binding before contacting TMDB.
+	// Check it again in the write transaction, not against a stale projection.
+	reader, err := s.store.Core.ReadDB().BeginTx(c, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, errors.New("无法核对原生作品归属")
+	}
+	initial, err := readIdentitySyncBinding(c, reader, id)
+	reader.Rollback()
+	if err != nil {
+		return nil, tmdbSyncBindingError
+	}
+	d, err := client.AiringManifest(c, id)
 	if err != nil || d.ID != id || strings.TrimSpace(d.Name) == "" || len(d.Seasons) == 0 || len(d.Seasons) > 20 {
 		return nil, invalid
 	}
-	episodes := []tmdb.EpisodeSummary{}
-	seen := map[int]bool{}
+	episodes := []tmdb.AiringEpisode{}
+	snapshots := map[int][]tmdb.AiringEpisode{}
+	seenSeasons, seenSeasonIDs, seenEpisodeIDs := map[int]bool{}, map[int]bool{}, map[int]bool{}
+	// A manifest season ID is part of the identity, not merely a label.
 	for _, sn := range d.Seasons {
-		if sn.SeasonNumber < 0 || seen[sn.SeasonNumber] || sn.EpisodeCount < 0 || sn.EpisodeCount > 3000 {
+		if sn.ID < 1 || sn.SeasonNumber < 0 || seenSeasons[sn.SeasonNumber] || seenSeasonIDs[sn.ID] || sn.EpisodeCount < 0 || sn.EpisodeCount > 3000 {
 			return nil, invalid
 		}
-		seen[sn.SeasonNumber] = true
+		seenSeasons[sn.SeasonNumber], seenSeasonIDs[sn.ID] = true, true
 		if sn.EpisodeCount == 0 {
 			continue
 		}
-		eps, err := client.TVSeasonEpisodes(c, id, sn.SeasonNumber)
+		eps, err := client.SeasonAiring(c, id, sn.SeasonNumber, sn.ID)
 		if err != nil || len(eps) != sn.EpisodeCount {
 			return nil, invalid
 		}
-		numbers := map[int]bool{}
 		for _, ep := range eps {
-			if ep.SeasonNumber != sn.SeasonNumber || ep.EpisodeNumber < 1 || ep.EpisodeNumber > 9999 || numbers[ep.EpisodeNumber] {
+			if seenEpisodeIDs[ep.ID] || ep.Number > 9999 {
 				return nil, invalid
 			}
-			numbers[ep.EpisodeNumber] = true
-			if ep.AirDate != "" {
-				if _, err := time.Parse(time.DateOnly, ep.AirDate); err != nil {
-					return nil, invalid
-				}
+			seenEpisodeIDs[ep.ID] = true
+			if ep.Date != "" && !validIdentityDate(ep.Date) {
+				return nil, invalid
 			}
 		}
+		snapshots[sn.SeasonNumber] = eps
 		episodes = append(episodes, eps...)
 	}
 	if len(episodes) == 0 {
 		return nil, invalid
 	}
 	workID := fmt.Sprintf("tv:%d", id)
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	nowTime := time.Now()
+	now := nowTime.UTC().Format(time.RFC3339Nano)
+	today := nowTime.UTC().Add(8 * time.Hour).Format(time.DateOnly)
+	var synced, held int
 	err = s.store.Core.Write(c, func(wctx context.Context, tx *sql.Tx) error {
+		current, err := readIdentitySyncBinding(wctx, tx, id)
+		if err != nil || current != initial {
+			return tmdbSyncBindingError
+		}
+		if err := airing.ValidateManualIdentitySnapshot(wctx, tx, workID, id, snapshots, nowTime); err != nil {
+			return err
+		}
+		// The historical hold view includes aliases and withdrawn relationships.
+		// A held coordinate must not gain new catalog/date facts here.
+		rows, err := tx.QueryContext(wctx, `SELECT season_number,episode_number FROM historical_episode_protection WHERE work_id=?`, workID)
+		if err != nil {
+			return err
+		}
+		protected := map[[2]int]bool{}
+		for rows.Next() {
+			var sn, en int
+			if err := rows.Scan(&sn, &en); err != nil {
+				rows.Close()
+				return err
+			}
+			protected[[2]int{sn, en}] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		existing := map[[2]int]string{}
+		rows, err = tx.QueryContext(wctx, `SELECT season_number,episode_number,air_date FROM media_episode WHERE work_id=?`, workID)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var sn, en int
+			var d string
+			if err := rows.Scan(&sn, &en, &d); err != nil {
+				rows.Close()
+				return err
+			}
+			existing[[2]int{sn, en}] = d
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, ep := range episodes {
+			coordinate := [2]int{ep.Season, ep.Number}
+			if protected[[2]int{0, 0}] || protected[coordinate] {
+				held++
+				continue
+			}
+			old := existing[coordinate]
+			if old != "" && old != ep.Date && (!validIdentityDate(old) || old <= today || !validIdentityDate(ep.Date) || ep.Date <= today) {
+				return invalid
+			}
+		}
+		if held == len(episodes) {
+			return protectedOnly
+		}
 		// Do not reinterpret a sibling/primary ID or replace an existing work.
 		res, err := tx.ExecContext(wctx, `INSERT INTO media_work(id,media_type,primary_tmdb_id,title,original_title,year,airing_status,poster_path,updated_at)
   VALUES(?,'tv',?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
@@ -111,21 +187,41 @@ func (s *Server) refreshIdentityMetadata(ctx context.Context, client *tmdb.Clien
 			return invalid
 		}
 		for _, ep := range episodes {
-			epID := fmt.Sprintf("%s:S%02dE%02d", workID, ep.SeasonNumber, ep.EpisodeNumber)
-			// Existing aired/held identities and their episode IDs remain intact.
-			_, err := tx.ExecContext(wctx, `INSERT INTO media_episode(id,work_id,season_number,episode_number,air_date,title,runtime_minutes) VALUES(?,?,?,?,?,?,?)
-    ON CONFLICT(work_id,season_number,episode_number) DO UPDATE SET
-     air_date=CASE WHEN coalesce(media_episode.air_date,'')='' OR media_episode.air_date>? THEN coalesce(nullif(excluded.air_date,''),media_episode.air_date) ELSE media_episode.air_date END,
-     title=coalesce(nullif(excluded.title,''),media_episode.title),
-     runtime_minutes=CASE WHEN excluded.runtime_minutes>0 THEN excluded.runtime_minutes ELSE media_episode.runtime_minutes END`, epID, workID, ep.SeasonNumber, ep.EpisodeNumber, ep.AirDate, ep.Name, ep.Runtime, time.Now().UTC().Format(time.DateOnly))
+			if protected[[2]int{0, 0}] || protected[[2]int{ep.Season, ep.Number}] {
+				continue
+			}
+			epID := fmt.Sprintf("%s:S%02dE%02d", workID, ep.Season, ep.Number)
+			// Local episode ID, history, and assets are never replaced. A
+			// future re-schedule was explicitly validated above; aired dates
+			// retain prior evidence rather than silently changing numbering.
+			_, err := tx.ExecContext(wctx, `INSERT INTO media_episode(id,work_id,season_number,episode_number,air_date,title,runtime_minutes) VALUES(?,?,?,?,?,?,NULLIF(max(?,0),0))
+           ON CONFLICT(work_id,season_number,episode_number) DO UPDATE SET
+           air_date=coalesce(nullif(excluded.air_date,''),media_episode.air_date),
+           title=coalesce(nullif(excluded.title,''),media_episode.title),
+           runtime_minutes=coalesce(excluded.runtime_minutes,media_episode.runtime_minutes)`, epID, workID, ep.Season, ep.Number, ep.Date, ep.Name, ep.Runtime)
 			if err != nil {
 				return err
 			}
+			synced++
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, errors.New("同步资料写入失败，未修改记录")
+		switch {
+		case errors.Is(err, tmdbSyncBindingError):
+			return nil, tmdbSyncBindingError
+		case errors.Is(err, invalid), errors.Is(err, tmdb.ErrInvalidResponse):
+			return nil, invalid
+		case errors.Is(err, protectedOnly):
+			return map[string]any{"tmdbId": id, "syncedCount": 0, "protectedCount": held}, protectedOnly
+		default:
+			return nil, errors.New("同步资料写入失败，未修改记录")
+		}
 	}
-	return map[string]any{"tmdbId": id, "workId": workID, "syncedCount": len(episodes), "summary": fmt.Sprintf("已同步 %d 集原生编号", len(episodes))}, nil
+	return map[string]any{"tmdbId": id, "workId": workID, "syncedCount": synced, "protectedCount": held, "summary": fmt.Sprintf("已同步 %d 集原生编号，保留 %d 集历史保护", synced, held)}, nil
+}
+
+func validIdentityDate(d string) bool {
+	v, err := time.Parse(time.DateOnly, d)
+	return err == nil && v.Year() > 0 && v.Format(time.DateOnly) == d
 }

@@ -42,13 +42,13 @@ func TestIdentitySyncDurableAndHonest(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/tv/74":
-			fmt.Fprint(w, `{"id":74,"name":"Fixture","seasons":[{"season_number":1,"episode_count":2}]}`)
+			fmt.Fprint(w, `{"id":74,"name":"Fixture","seasons":[{"id":17,"season_number":1,"episode_count":2}]}`)
 		case "/tv/74/season/1":
 			if mode.Load() == 1 {
-				fmt.Fprint(w, `{"episodes":[{"season_number":1,"episode_number":1}]}`)
+				fmt.Fprint(w, `{"id":17,"season_number":1,"episodes":[{"id":1001,"show_id":74,"season_number":1,"episode_number":1}]}`)
 				return
 			}
-			fmt.Fprint(w, `{"episodes":[{"season_number":1,"episode_number":1,"air_date":"2020-01-01"},{"season_number":1,"episode_number":2,"air_date":"2020-01-02"}]}`)
+			fmt.Fprint(w, `{"id":17,"season_number":1,"episodes":[{"id":1001,"show_id":74,"season_number":1,"episode_number":1,"air_date":"2020-01-01"},{"id":1002,"show_id":74,"season_number":1,"episode_number":2,"air_date":"2020-01-02"}]}`)
 		default:
 			t.Error("unexpected fixture path", r.URL.Path)
 			w.WriteHeader(400)
