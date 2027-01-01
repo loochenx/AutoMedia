@@ -868,7 +868,7 @@ func (s *Server) handleV6TelegramStats(w http.ResponseWriter, r *http.Request) {
 	resourceCount := 0
 	if s.store != nil && s.store.Runtime != nil {
 		_ = s.store.Runtime.ReadDB().QueryRowContext(r.Context(),
-			`SELECT COUNT(*) FROM discovered_resource WHERE provider = 'telegram'`,
+			`SELECT COUNT(*) FROM discovered_resource WHERE provider = 'telegram' AND work_id=''`,
 		).Scan(&resourceCount)
 	}
 	acct["channelCount"] = len(channels)
@@ -905,6 +905,10 @@ func (s *Server) handleV6TelegramIndexClear(w http.ResponseWriter, r *http.Reque
 		writeTGError(w, "", errTGStore)
 		return
 	}
+	labelCounts := map[string]int{}
+	for _, ch := range channels {
+		labelCounts[tgSourceName(ch)]++
+	}
 	var target *persistedTelegramChannel
 	if req.ChannelID != nil {
 		id := strings.TrimSpace(*req.ChannelID)
@@ -922,15 +926,22 @@ func (s *Server) handleV6TelegramIndexClear(w http.ResponseWriter, r *http.Reque
 	}
 	var cleared int64
 	err = s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		query := "DELETE FROM discovered_resource WHERE provider='telegram'"
+		// A work projection is not a Telegram history item. Preserve its
+		// ID, task references and negative-cache evidence when clearing raw
+		// index scope. Shared index rows survive while another channel binding
+		// still proves them.
+		query := "DELETE FROM discovered_resource WHERE provider='telegram' AND work_id=''"
 		var args []any
 		if target != nil {
-			query += " AND source_name=?"
-			name := "tg:" + target.Title
-			if target.Username != "" {
-				name = "tg:@" + target.Username
+			name := tgSourceName(*target)
+			if _, err := tx.ExecContext(ctx, "DELETE FROM telegram_resource_origin WHERE channel_key=? AND channel_identity=?", target.ID, tgChannelIdentity(*target)); err != nil {
+				return err
 			}
+			query += " AND source_name=? AND NOT EXISTS(SELECT 1 FROM telegram_resource_origin a WHERE a.resource_id=discovered_resource.id)"
 			args = append(args, name)
+			if labelCounts[name] != 1 {
+				query += " AND 0"
+			} // ambiguous old labels cannot authorize deleting another channel's rows
 		}
 		res, err := tx.ExecContext(ctx, query, args...)
 		if err != nil {

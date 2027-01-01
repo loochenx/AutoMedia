@@ -165,3 +165,87 @@ func TestAuthorizedTGLocalIndexReadWithoutRPC(t *testing.T) {
 		t.Fatal("different account reused index", hits, configured, e)
 	}
 }
+
+func TestTelegramIndexMaintenanceKeepsWorkProjection(t *testing.T) {
+	s := tgServer(t, t.TempDir(), "one")
+	tgExec(t, s, `
+ INSERT INTO discovered_resource(id,title,share_url,provider,source_name,work_id,matched,created_at,updated_at) VALUES
+ ('raw','Fixture S01E01','code115://same','telegram','tg:one','',0,'x','x'),
+ ('projection','Fixture S01E01','code115://same','telegram','tg:one','tv:1',1,'x','x'),
+ ('different','Different title','code115://same','telegram','tg:one','',0,'x','x'),
+ ('raw-code','Fixture password abcd','code115://credential?password=abcd','telegram','tg:one','',0,'x','x'),
+ ('projection-code','Fixture password abcd','code115://credential?password=abcd','telegram','tg:one','tv:1',1,'x','x')
+ `)
+	var stats map[string]any
+	projectRead(t, s.handleV6TelegramStats, "/api/v1/telegram/stats", "", &stats)
+	if stats["resourceCount"] != float64(3) {
+		t.Fatal("TG stats double-count work projection", stats)
+	}
+	var list struct {
+		Total int
+		Items []struct{ ID string }
+	}
+	projectRead(t, s.handleV6ResourcesList, "/api/v1/resources", "", &list)
+	if list.Total != 3 || len(list.Items) != 3 {
+		t.Fatal("exact duplicate not hidden, different title must remain", list)
+	}
+	// The raw row deep link is still addressable although omitted from list.
+	var detail map[string]any
+	projectRead(t, s.handleV6ResourceDetail, "/api/v1/resources/raw", "raw", &detail)
+	// Backfill the raw index only; an existing projection/receipt isn't rewritten.
+	w := httptest.NewRecorder()
+	s.handleV6TelegramAccessCodesBackfill(w, httptest.NewRequest("POST", "/", nil))
+	if w.Code != 202 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var a, b string
+	if e := s.store.Runtime.ReadDB().QueryRow("SELECT access_code FROM discovered_resource WHERE id='raw-code'").Scan(&a); e != nil {
+		t.Fatal(e)
+	}
+	if e := s.store.Runtime.ReadDB().QueryRow("SELECT access_code FROM discovered_resource WHERE id='projection-code'").Scan(&b); e != nil || a != "abcd" || b != "" {
+		t.Fatal("backfill wrong scope", a, b, e)
+	}
+	w = httptest.NewRecorder()
+	s.handleV6TelegramIndexClear(w, httptest.NewRequest("POST", "/", bytes.NewReader([]byte(`{"channelId":"one"}`))))
+	if w.Code != 202 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	tgCount(t, s, "discovered_resource WHERE provider='telegram' AND work_id=''", 0)
+	tgCount(t, s, "discovered_resource WHERE provider='telegram' AND work_id!=''", 2)
+	projectRead(t, s.handleV6ResourceDetail, "/api/v1/resources/projection", "projection", &detail)
+}
+
+func TestChannelClearRetainsSharedProvenIndex(t *testing.T) {
+	s := tgServer(t, t.TempDir(), "one", "two")
+	first, ok := s.findTelegramChannel(t.Context(), "one")
+	if !ok {
+		t.Fatal("channel missing")
+	}
+	second, ok := s.findTelegramChannel(t.Context(), "two")
+	if !ok {
+		t.Fatal("channel missing")
+	}
+	ss, e := s.telegramUserClient().SyncSession()
+	if e != nil {
+		t.Fatal(e)
+	}
+	tgExec(t, s, `INSERT INTO discovered_resource(id,title,share_url,provider,source_name,created_at,updated_at) VALUES('shared','Fixture','code115://shared','telegram','tg:one','x','x')`)
+	if e = s.store.Runtime.Write(t.Context(), func(c context.Context, tx *sql.Tx) error {
+		for _, ch := range []persistedTelegramChannel{first, second} {
+			if _, e := tx.Exec("INSERT INTO telegram_resource_origin(resource_id,channel_key,owner,channel_identity,evidence_digest) VALUES('shared',?,?,?,'fixture')", ch.ID, tgOwner(ss), tgChannelIdentity(ch)); e != nil {
+				return e
+			}
+		}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+	w := httptest.NewRecorder()
+	s.handleV6TelegramIndexClear(w, httptest.NewRequest("POST", "/", bytes.NewReader([]byte(`{"channelId":"one"}`))))
+	if w.Code != 202 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	tgCount(t, s, "discovered_resource WHERE id='shared'", 1)
+	tgCount(t, s, "telegram_resource_origin WHERE resource_id='shared' AND channel_key='one'", 0)
+	tgCount(t, s, "telegram_resource_origin WHERE resource_id='shared' AND channel_key='two'", 1)
+}

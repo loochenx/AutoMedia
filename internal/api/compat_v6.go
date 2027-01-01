@@ -1684,11 +1684,22 @@ func checkerType(linkType string) string {
 	}
 }
 
+// A verified work projection and its identical raw Telegram resource are
+// separate durable rows but not two choices in the global catalog. Hide only
+// the exact metadata duplicate. IDs and detail endpoints remain addressable.
+const resourceGlobalProjection = `NOT (discovered_resource.provider='telegram' AND discovered_resource.work_id='' AND EXISTS(
+    SELECT 1 FROM discovered_resource p
+    WHERE p.work_id!='' AND p.provider=discovered_resource.provider AND p.source_name=discovered_resource.source_name
+      AND p.share_url=discovered_resource.share_url AND p.access_code=discovered_resource.access_code
+      AND p.title=discovered_resource.title AND p.link_type=discovered_resource.link_type
+      AND p.link_state=discovered_resource.link_state AND p.matched=1 AND p.blocked=0
+ ))`
+
 func (s *Server) loadResourceStatsSummary(ctx context.Context) map[string]any {
 	var total, available, unchecked, suspected, invalid int
 	var latestAt any
 	if s.store != nil && s.store.Runtime != nil {
-		rows, err := s.store.Runtime.ReadDB().QueryContext(ctx, `SELECT `+resourcehealth.StateExpr+`, COUNT(*) FROM discovered_resource GROUP BY 1`)
+		rows, err := s.store.Runtime.ReadDB().QueryContext(ctx, `SELECT `+resourcehealth.StateExpr+`, COUNT(*) FROM discovered_resource WHERE `+resourceGlobalProjection+` GROUP BY 1`)
 		if err == nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -1710,7 +1721,7 @@ func (s *Server) loadResourceStatsSummary(ctx context.Context) map[string]any {
 			}
 		}
 		var maxTS sql.NullString
-		if s.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT MAX(updated_at) FROM discovered_resource`).Scan(&maxTS) == nil && maxTS.Valid {
+		if s.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT MAX(updated_at) FROM discovered_resource WHERE `+resourceGlobalProjection).Scan(&maxTS) == nil && maxTS.Valid {
 			latestAt = maxTS.String
 		}
 
@@ -1764,6 +1775,9 @@ func (s *Server) handleV6ResourcesList(w http.ResponseWriter, r *http.Request) {
 		linkState = "suspected"
 	}
 	where := "WHERE 1=1"
+	if workIDFilter == "" {
+		where += " AND " + resourceGlobalProjection
+	}
 	args := make([]any, 0)
 	if q != "" {
 		where += " AND (title LIKE ? OR work_title LIKE ? OR share_url LIKE ?)"
@@ -2123,6 +2137,9 @@ func (s *Server) handleV6ResourcesCheck(w http.ResponseWriter, r *http.Request) 
 	checkReq := make([]map[string]string, 0, len(targets))
 	urlToID := make(map[string]string, len(targets))
 	for _, t := range targets {
+		if _, seen := urlToID[t.URL]; seen {
+			continue
+		}
 		checkReq = append(checkReq, map[string]string{"url": t.URL, "type": checkerType(t.Type)})
 		urlToID[t.URL] = t.ID
 	}

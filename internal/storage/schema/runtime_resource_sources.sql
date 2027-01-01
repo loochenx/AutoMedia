@@ -25,3 +25,7 @@ CREATE TABLE IF NOT EXISTS telegram_resource_origin (
     PRIMARY KEY(resource_id,channel_key,owner)
 );
 CREATE INDEX IF NOT EXISTS idx_telegram_resource_origin_owner ON telegram_resource_origin(owner,channel_key);
+
+-- The global view suppresses only exact raw/projected duplicate metadata;
+-- use an indexed lookup instead of scanning the catalog for each raw row.
+CREATE INDEX IF NOT EXISTS idx_resource_provider_share ON discovered_resource(provider,share_url,work_id);

@@ -35,7 +35,7 @@ func (s *Server) telegramAccessOperation(w http.ResponseWriter, r *http.Request,
 	var result any
 	err := s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
 		now := time.Now().UTC().Format(time.RFC3339Nano)
-		query := `SELECT id, share_url, title, COALESCE(access_code,'') FROM discovered_resource WHERE provider='telegram' AND link_type='pan115_share'`
+		query := `SELECT id, share_url, title, COALESCE(access_code,'') FROM discovered_resource WHERE provider='telegram' AND work_id='' AND link_type='pan115_share'`
 		if !reconcile {
 			query += " AND COALESCE(access_code,'')=''"
 		}
