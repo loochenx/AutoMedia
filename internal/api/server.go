@@ -42,8 +42,6 @@ type Server struct {
 	panClient                *pan115.Client
 	driveProbeMu             sync.RWMutex
 	driveProbes              map[string]driveProbeState
-	transferObsMu            sync.Mutex
-	transferObs              map[string]transferObservationView
 	tgUserClient             *telegram.UserClient
 	tgSyncMu                 sync.Mutex
 	tgEditMu                 sync.Mutex

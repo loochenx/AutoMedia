@@ -2951,10 +2951,39 @@
               }
             ],
             "title": "Useragentconfigured"
+          },
+          "roots": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "exists": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "path",
+                "exists"
+              ]
+            }
+          },
+          "ok": {
+            "type": "boolean"
           }
         },
         "title": "DriveCapabilitiesResult",
-        "type": "object"
+        "type": "object",
+        "description": "Only directory entries observed on the bounded first root page are deemed present; other paths remain unknown."
       },
       "DriveCreate": {
         "properties": {
@@ -20979,7 +21008,8 @@
           "checkedAt"
         ],
         "title": "TransferObservationView",
-        "type": "object"
+        "type": "object",
+        "description": "Only a matching immutable order/episode/account-bound receipt can yield resolved/completed. No provider probe control is emitted when the original scope is unavailable."
       },
       "TransferRecoveryReview": {
         "additionalProperties": true,
@@ -25252,13 +25282,14 @@
           {
             "in": "query",
             "name": "editVersion",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "integer",
               "minimum": 1
             }
           }
-        ]
+        ],
+        "description": "Delete one inert historical reference using its current editVersion; unversioned or stale requests cannot delete."
       }
     },
     "/api/v1/dashboard": {
@@ -25531,6 +25562,14 @@
               ],
               "title": "Drive Id"
             }
+          },
+          {
+            "in": "query",
+            "name": "driveId",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -25553,9 +25592,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "409": {
+            "description": "Unbound account, shadow mode or protected provider"
+          },
+          "503": {
+            "description": "No safe provider result"
           }
         },
-        "summary": "Folders"
+        "summary": "Folders",
+        "description": "One bounded directory read using the explicitly bound configured 115 account; no read on foreign accounts, shadow or provider protection."
       }
     },
     "/api/v1/drives/115/qrcode/cookie": {
@@ -25961,9 +26007,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "404": {
+            "description": "Drive account is not bound"
+          },
+          "409": {
+            "description": "Shadow mode or protected account"
           }
         },
-        "summary": "Check Capabilities"
+        "summary": "Check Capabilities",
+        "description": "One authorized root directory observation; no remote write, retry or bulk scanning. Unknown results are not invalid credentials."
       }
     },
     "/api/v1/drives/{drive_id}/test": {
@@ -26000,9 +26053,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "404": {
+            "description": "Drive account is not bound"
+          },
+          "409": {
+            "description": "Shadow mode or protected account"
           }
         },
-        "summary": "Test Drive"
+        "summary": "Test Drive",
+        "description": "One authorized root directory observation; no remote write, retry or bulk scanning. Unknown results are not invalid credentials."
       }
     },
     "/api/v1/drives/{drive_id}/transfer-test": {
@@ -27179,9 +27239,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "404": {
+            "description": "Unknown task"
+          },
+          "503": {
+            "description": "Unavailable local evidence"
           }
         },
-        "summary": "Observations"
+        "summary": "Observations",
+        "description": "Returns locally stored transfer facts only. No provider request, directory enumeration, or task polling. Completion requires a matching immutable delivery receipt for the original order, episode, transfer and account."
       },
       "post": {
         "operationId": "observe_transfer_api_v1_jobs__job_id__transfer_observations_post",
@@ -27226,9 +27293,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "404": {
+            "description": "Unknown task"
+          },
+          "503": {
+            "description": "Unavailable local evidence"
           }
         },
-        "summary": "Observe Transfer"
+        "summary": "Observe Transfer",
+        "description": "Returns locally stored transfer facts only. No provider request, directory enumeration, or task polling. Completion requires a matching immutable delivery receipt for the original order, episode, transfer and account."
       }
     },
     "/api/v1/library": {
@@ -32025,7 +32099,7 @@
     },
     "/api/v1/system/strm/generate": {
       "post": {
-        "description": "Walk the 115 media folder and, in a write mode, act on the diff.\n\n``takeover`` claims .strm files another tool wrote, so it stays a\ndeliberate request rather than a default: nothing in the UI sends it.",
+        "description": "Bulk STRM mutation is currently protected: no file is changed without immutable delivery evidence, exclusive root binding and a per-file confirmation plan.",
         "operationId": "generate_strm_api_v1_system_strm_generate_post",
         "requestBody": {
           "content": {
@@ -32045,16 +32119,6 @@
           }
         },
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AsyncJobAccepted"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
           "422": {
             "content": {
               "application/json": {
@@ -32064,6 +32128,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "409": {
+            "description": "Unsafe or unverified bulk STRM operation; no files written."
           }
         },
         "summary": "Generate Strm"
@@ -32428,18 +32495,12 @@
       "post": {
         "operationId": "rebuild_strm_api_v1_system_strm_rebuild_post",
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AsyncJobAccepted"
-                }
-              }
-            },
-            "description": "Successful Response"
+          "409": {
+            "description": "Unsafe or unverified bulk STRM operation; no files written."
           }
         },
-        "summary": "Rebuild Strm"
+        "summary": "Rebuild Strm",
+        "description": "Bulk STRM mutation is currently protected: no file is changed without immutable delivery evidence, exclusive root binding and a per-file confirmation plan."
       }
     },
     "/api/v1/system/updates": {

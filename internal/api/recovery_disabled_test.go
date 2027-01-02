@@ -129,8 +129,11 @@ func TestDisabledRecoveryDeleteEndpoint(t *testing.T) {
 	if rec := configReq(s, "DELETE", base+"/"+id, "", cookie, "bad-csrf"); rec.Code != 403 {
 		t.Fatalf("bad CSRF DELETE = %d, want 403", rec.Code)
 	}
-	if rec := configReq(s, "DELETE", strings.ReplaceAll(base, "external_sources", "telegram_channels")+"/"+id, "", cookie, csrf); rec.Code != 404 {
+	if rec := configReq(s, "DELETE", strings.ReplaceAll(base, "external_sources", "telegram_channels")+"/"+id+"?editVersion=2", "", cookie, csrf); rec.Code != 404 {
 		t.Fatalf("wrong group DELETE = %d, want 404", rec.Code)
+	}
+	if rec := configReq(s, "DELETE", base+"/"+id, "", cookie, csrf); rec.Code != 400 {
+		t.Fatalf("unversioned DELETE accepted: %d", rec.Code)
 	}
 	if rec := configReq(s, "DELETE", base+"/"+id+"?editVersion=1", "", cookie, csrf); rec.Code != 409 {
 		t.Fatalf("stale editVersion DELETE = %d, want 409", rec.Code)

@@ -224,7 +224,16 @@ func (s *Server) handleV6Drive115Folders(w http.ResponseWriter, r *http.Request)
 		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "影子只读模式未启用115 目录浏览"})
 		return
 	}
-	client, driveID, _, ok := s.bound115Client(r.URL.Query().Get("driveId"))
+	q := r.URL.Query()
+	current, legacy := strings.TrimSpace(q.Get("driveId")), strings.TrimSpace(q.Get("drive_id"))
+	if len(q["driveId"]) > 1 || len(q["drive_id"]) > 1 || (current != "" && legacy != "" && current != legacy) {
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "115 目录账号参数冲突，未读取网盘"})
+		return
+	}
+	if current == "" {
+		current = legacy
+	}
+	client, driveID, _, ok := s.bound115Client(current)
 	if !ok {
 		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "115 目录账号未核实，未读取网盘"})
 		return

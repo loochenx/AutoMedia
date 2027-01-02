@@ -473,7 +473,10 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Delete one disabled historical configuration */
+        /**
+         * Delete one disabled historical configuration
+         * @description Delete one inert historical reference using its current editVersion; unversioned or stale requests cannot delete.
+         */
         delete: operations["deleteDisabledRecovery"];
         options?: never;
         head?: never;
@@ -573,7 +576,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Folders */
+        /**
+         * Folders
+         * @description One bounded directory read using the explicitly bound configured 115 account; no read on foreign accounts, shadow or provider protection.
+         */
         get: operations["folders_api_v1_drives_115_folders_get"];
         put?: never;
         post?: never;
@@ -701,7 +707,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Check Capabilities */
+        /**
+         * Check Capabilities
+         * @description One authorized root directory observation; no remote write, retry or bulk scanning. Unknown results are not invalid credentials.
+         */
         post: operations["check_capabilities_api_v1_drives__drive_id__capabilities_check_post"];
         delete?: never;
         options?: never;
@@ -718,7 +727,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Test Drive */
+        /**
+         * Test Drive
+         * @description One authorized root directory observation; no remote write, retry or bulk scanning. Unknown results are not invalid credentials.
+         */
         post: operations["test_drive_api_v1_drives__drive_id__test_post"];
         delete?: never;
         options?: never;
@@ -1109,10 +1121,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Observations */
+        /**
+         * Observations
+         * @description Returns locally stored transfer facts only. No provider request, directory enumeration, or task polling. Completion requires a matching immutable delivery receipt for the original order, episode, transfer and account.
+         */
         get: operations["observations_api_v1_jobs__job_id__transfer_observations_get"];
         put?: never;
-        /** Observe Transfer */
+        /**
+         * Observe Transfer
+         * @description Returns locally stored transfer facts only. No provider request, directory enumeration, or task polling. Completion requires a matching immutable delivery receipt for the original order, episode, transfer and account.
+         */
         post: operations["observe_transfer_api_v1_jobs__job_id__transfer_observations_post"];
         delete?: never;
         options?: never;
@@ -2601,10 +2619,7 @@ export interface paths {
         put?: never;
         /**
          * Generate Strm
-         * @description Walk the 115 media folder and, in a write mode, act on the diff.
-         *
-         *     ``takeover`` claims .strm files another tool wrote, so it stays a
-         *     deliberate request rather than a default: nothing in the UI sends it.
+         * @description Bulk STRM mutation is currently protected: no file is changed without immutable delivery evidence, exclusive root binding and a per-file confirmation plan.
          */
         post: operations["generate_strm_api_v1_system_strm_generate_post"];
         delete?: never;
@@ -2752,7 +2767,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Rebuild Strm */
+        /**
+         * Rebuild Strm
+         * @description Bulk STRM mutation is currently protected: no file is changed without immutable delivery evidence, exclusive root binding and a per-file confirmation plan.
+         */
         post: operations["rebuild_strm_api_v1_system_strm_rebuild_post"];
         delete?: never;
         options?: never;
@@ -5513,7 +5531,10 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** DriveCapabilitiesResult */
+        /**
+         * DriveCapabilitiesResult
+         * @description Only directory entries observed on the bounded first root page are deemed present; other paths remain unknown.
+         */
         DriveCapabilitiesResult: {
             capabilities?: components["schemas"]["Pan115Capabilities"] | null;
             /** Checkedat */
@@ -5530,6 +5551,13 @@ export interface components {
             nextCheckAt?: string | null;
             /** Useragentconfigured */
             userAgentConfigured?: boolean | null;
+            roots?: {
+                [key: string]: {
+                    path: string;
+                    exists: boolean | null;
+                };
+            };
+            ok?: boolean;
         } & {
             [key: string]: unknown;
         };
@@ -10635,7 +10663,10 @@ export interface components {
             /** Scopekey */
             scopeKey: string;
         };
-        /** TransferObservationView */
+        /**
+         * TransferObservationView
+         * @description Only a matching immutable order/episode/account-bound receipt can yield resolved/completed. No provider probe control is emitted when the original scope is unavailable.
+         */
         TransferObservationView: {
             /**
              * Availability
@@ -12417,8 +12448,8 @@ export interface operations {
     };
     deleteDisabledRecovery: {
         parameters: {
-            query?: {
-                editVersion?: number;
+            query: {
+                editVersion: number;
             };
             header?: never;
             path: {
@@ -12682,6 +12713,7 @@ export interface operations {
             query?: {
                 cid?: string;
                 drive_id?: string | null;
+                driveId?: string;
             };
             header?: never;
             path?: never;
@@ -12698,6 +12730,13 @@ export interface operations {
                     "application/json": components["schemas"]["Pan115FolderPage"];
                 };
             };
+            /** @description Unbound account, shadow mode or protected provider */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -12706,6 +12745,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description No safe provider result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -12950,6 +12996,20 @@ export interface operations {
                     "application/json": components["schemas"]["DriveCapabilitiesResult"];
                 };
             };
+            /** @description Drive account is not bound */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Shadow mode or protected account */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -12980,6 +13040,20 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["DriveTestResult"];
                 };
+            };
+            /** @description Drive account is not bound */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Shadow mode or protected account */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -13756,6 +13830,13 @@ export interface operations {
                     "application/json": components["schemas"]["TransferObservationView"];
                 };
             };
+            /** @description Unknown task */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -13764,6 +13845,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Unavailable local evidence */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -13791,6 +13879,13 @@ export interface operations {
                     "application/json": components["schemas"]["TransferObservationView"];
                 };
             };
+            /** @description Unknown task */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -13799,6 +13894,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Unavailable local evidence */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -17160,14 +17262,12 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Unsafe or unverified bulk STRM operation; no files written. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["AsyncJobAccepted"];
-                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -17467,14 +17567,12 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Unsafe or unverified bulk STRM operation; no files written. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["AsyncJobAccepted"];
-                };
+                content?: never;
             };
         };
     };

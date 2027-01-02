@@ -72,8 +72,10 @@ func TestDriveProbeExactAccountAndOneRequest(t *testing.T) {
 			}
 		}
 	}
-	if rr := do(http.MethodGet, "/api/v1/drives/115/folders?driveId=foreign&cid=0"); rr.Code != http.StatusConflict {
-		t.Fatalf("unbound directory read %d %s", rr.Code, rr.Body.String())
+	for _, query := range []string{"driveId=foreign", "drive_id=foreign", "driveId=bound&drive_id=foreign", "driveId=bound&driveId=foreign"} {
+		if rr := do(http.MethodGet, "/api/v1/drives/115/folders?cid=0&"+query); rr.Code != http.StatusConflict {
+			t.Fatalf("unbound directory read %s: %d %s", query, rr.Code, rr.Body)
+		}
 	}
 	if n := calls.Load(); n != 0 {
 		t.Fatalf("unbound drives made %d calls", n)

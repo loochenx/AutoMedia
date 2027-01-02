@@ -21,16 +21,16 @@ type transferObservationView struct {
 // directory name/CID, or an offline hash is not sufficient authority to query
 // old transfers. The separate evidence-bound manual recheck flow still exists;
 // this route must never bypass it, enumerate directories or poll task lists.
-func (s *Server) transferObservation(r *http.Request, orderID string) (transferObservationView, error) {
+func (s *Server) transferObservation(r *http.Request, orderID, batchID string) (transferObservationView, error) {
 	var id, state, workID, episodeID, mode, cid, permitJSON string
 	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `
         SELECT t.id,t.state,o.work_id,o.canonical_episode_id,t.transfer_mode,t.isolated_dir_cid,t.permit_json
         FROM transfer_execution t
         JOIN order_transfer_link l ON t.id=l.transfer_id
         JOIN acquisition_order o ON o.id=l.order_id
-        WHERE l.order_id=?
+        WHERE l.order_id=? AND (?='' OR t.id=?)
         ORDER BY t.rowid DESC LIMIT 1
-    `, orderID).Scan(&id, &state, &workID, &episodeID, &mode, &cid, &permitJSON)
+    `, orderID, batchID, batchID).Scan(&id, &state, &workID, &episodeID, &mode, &cid, &permitJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return transferObservationView{Availability: "no_request"}, nil
 	}
@@ -50,10 +50,10 @@ func (s *Server) transferObservation(r *http.Request, orderID string) (transferO
 	if permitBound && s.store.Core != nil && (state == "ready" || state == "cleaned") {
 		var at string
 		err := s.store.Core.ReadDB().QueryRowContext(r.Context(), `
-            SELECT created_at FROM asset_delivery_receipt
+            SELECT min(created_at) FROM asset_delivery_receipt
             WHERE work_id=? AND episode_id=? AND order_id=? AND transfer_id=?
             AND account_binding=? AND provider='pan115'
-            ORDER BY created_at DESC LIMIT 1
+            HAVING count(*)=1
         `, workID, episodeID, orderID, id, permit.Account).Scan(&at)
 		if err == nil && strings.TrimSpace(at) != "" {
 			return transferObservationView{
@@ -101,7 +101,7 @@ func (s *Server) writeTransferObservation(w http.ResponseWriter, r *http.Request
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "任务不存在"})
 		return
 	}
-	view, err := s.transferObservation(r, tc.ID)
+	view, err := s.transferObservation(r, tc.ID, "")
 	if err != nil {
 		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "暂时无法读取转存记录"})
 		return

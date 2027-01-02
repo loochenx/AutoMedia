@@ -1421,34 +1421,50 @@ func (s *Server) handleV6TransferFacts(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, 404, map[string]string{"detail": "任务不存在"})
 		return
 	}
-	var transfer, state string
+	var transfer string
 	requested := r.URL.Query().Get("batch")
-	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `SELECT t.id,t.state FROM transfer_execution t JOIN order_transfer_link l ON t.id=l.transfer_id
-        WHERE l.order_id=? AND (?='' OR t.id=?) ORDER BY t.rowid DESC LIMIT 1`, tc.ID, requested, requested).Scan(&transfer, &state)
+	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `SELECT t.id FROM transfer_execution t JOIN order_transfer_link l ON t.id=l.transfer_id
+        WHERE l.order_id=? AND (?='' OR t.id=?) ORDER BY t.rowid DESC LIMIT 1`, tc.ID, requested, requested).Scan(&transfer)
 	if err != nil && err != sql.ErrNoRows {
 		WriteJSON(w, 503, map[string]string{"detail": "暂时无法读取转存记录"})
 		return
 	}
-	facts := map[string]any{"scope": "no_linked_request", "reason": "unconfirmed", "submission": "unknown", "cloud": "unknown", "fileIdentity": "unknown",
+	facts := map[string]any{"scope": "no_linked_request", "reason": "unconfirmed", "submission": "unknown", "cloud": "unknown", "cloudObservedAt": nil, "fileIdentity": "unknown",
 		"inventory": "unverified", "inventoryCheckedAt": nil, "receiptAt": nil, "lastProviderAt": nil, "lastProviderState": nil, "linkedTransferId": emptyToNil(transfer)}
 	if transfer != "" {
 		facts["scope"] = "request"
-		if state == "cleaned" || state == "ready" {
+		// The observations endpoint and the facts panel use the same
+		// immutable receipt/transfer/account evidence. A mutable execution
+		// state is not a remote provider acknowledgement.
+		view, e := s.transferObservation(r, tc.ID, transfer)
+		if e != nil {
+			WriteJSON(w, 503, map[string]string{"detail": "暂时无法读取转存凭据"})
+			return
+		}
+		if view.Confirmed != nil && *view.Confirmed == "completed" {
 			facts["submission"] = "accepted"
 			facts["reason"] = "response"
 			facts["cloud"] = "completed"
-		}
-		if state == "polling" {
-			facts["cloud"] = "processing"
-		}
-		if s.deliveryReceipt(r.Context(), tc.CanonicalEpisodeID, tc.ID, transfer) != "" {
+			facts["cloudObservedAt"] = view.ConfirmedAt
+			facts["receiptAt"] = view.ConfirmedAt
 			facts["fileIdentity"] = "matched"
 		}
 	}
+	// Current inventory is a separate observation. An active catalog asset
+	// without a fresh, root-bound scan says nothing about its local existence.
 	if s.store.Core != nil {
-		var present int
-		if err := s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT COUNT(*) FROM media_asset WHERE episode_id=? AND status='active'`, tc.CanonicalEpisodeID).Scan(&present); err == nil && present > 0 {
-			facts["inventory"] = "present"
+		for _, root := range s.loadAssetRoots(r.Context()) {
+			q := s.scopedCatalog(r.Context(), root)
+			if !q.ev.Fresh {
+				continue
+			}
+			var present bool
+			err = q.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM media_asset WHERE episode_id=? AND status='active' AND observed='present')`, tc.CanonicalEpisodeID).Scan(&present)
+			if err == nil && present {
+				facts["inventory"] = "present"
+				facts["inventoryCheckedAt"] = q.ev.Complete.CompletedAt
+				break
+			}
 		}
 	}
 	WriteJSON(w, 200, facts)

@@ -112,6 +112,30 @@ func TestTransferObservationsGetAndPost(t *testing.T) {
 	if v := view(do(http.MethodGet, "done", nil, false)); v.Availability != "resolved" || v.Confirmed == nil || *v.Confirmed != "completed" {
 		t.Fatalf("%+v", v)
 	}
+	// Both public views must agree. A mutable "cleaned" state and a
+	// receipt that belongs to another episode/account are not completion.
+	for _, id := range []string{"done", "false_done", "other_account", "off"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/jobs/"+id+"/transfer-facts", nil)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		var facts map[string]any
+		if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &facts) != nil {
+			t.Fatalf("facts %s: %d %s", id, rr.Code, rr.Body)
+		}
+		if id == "done" {
+			if facts["cloud"] != "completed" || facts["fileIdentity"] != "matched" || facts["cloudObservedAt"] == nil {
+				t.Fatalf("missing receipt proof %v", facts)
+			}
+		} else if facts["cloud"] != "unknown" || facts["fileIdentity"] != "unknown" || facts["cloudObservedAt"] != nil {
+			t.Fatalf("false proof %s: %v", id, facts)
+		}
+		if facts["inventory"] != "unverified" {
+			t.Fatalf("unscanned inventory shown as verified %v", facts)
+		}
+	}
 	op := map[string]any{"scopeKey": "stale-scope", "operationId": "one"}
 	for _, id := range []string{"off", "share", "unbound", "false_done", "failed", "other_account"} {
 		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPost} {

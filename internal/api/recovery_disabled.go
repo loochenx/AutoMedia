@@ -197,16 +197,10 @@ func (s *Server) deleteDisabledRecovery(w http.ResponseWriter, r *http.Request) 
 		recoveryFailure(w, 404, "此配置不存在")
 		return
 	}
-	hasVersion := false
-	expectedVersion := 0
-	if rawVer := strings.TrimSpace(r.URL.Query().Get("editVersion")); rawVer != "" {
-		v, err := strconv.Atoi(rawVer)
-		if err != nil || v < 1 {
-			recoveryFailure(w, 400, "版本无效")
-			return
-		}
-		hasVersion = true
-		expectedVersion = v
+	expectedVersion, versionErr := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("editVersion")))
+	if versionErr != nil || expectedVersion < 1 || len(r.URL.Query()["editVersion"]) != 1 {
+		recoveryFailure(w, 400, "删除前请核对配置版本")
+		return
 	}
 	stale := errors.New("stale")
 	err := s.store.Core.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
@@ -218,7 +212,7 @@ func (s *Server) deleteDisabledRecovery(w http.ResponseWriter, r *http.Request) 
 		if !ok || d.Group != g {
 			return sql.ErrNoRows
 		}
-		if hasVersion && d.EditVersion != expectedVersion {
+		if d.EditVersion != expectedVersion {
 			return stale
 		}
 		res, e := tx.ExecContext(ctx, "DELETE FROM app_config WHERE section=? AND key=? AND value_json=?", disabledRecoverySection, id, raw)

@@ -47,11 +47,13 @@ export function TransferObservation({jobId, parentUpdatedAt, original, observedA
       await refetch();
     } finally {active.current=false;setBusy(false);}
   };
+  const locallyConfirmed=v?.availability==="resolved" && v.confirmed==="completed" && !!v.confirmedAt && !v.checkedAt && original!=="已完成";
   const authoritative=v?.latest==="processing"||v?.latest==="completed"||v?.latest==="failed";
   return <>
     <span>{original}</span>
     {observedAt && <small> · 确认于 {dateTimeLabel(observedAt)}</small>}
     <div role="status">
+      {locallyConfirmed && <span>本地交付凭据已确认 · {dateTimeLabel(v.confirmedAt)}</span>}
       {v?.latest && !authoritative ? result[v.latest] : null}
       {v?.checkedAt && !authoritative && <small> · {dateTimeLabel(v.checkedAt)}</small>}
       {v?.availability==="unbound" && "缺少原请求绑定，不能查询 115"}
