@@ -39,6 +39,10 @@ func TestPruneRuntimeAndRunMaintenance(t *testing.T) {
 			oldTS, oldTS, newTS, newTS, oldTS, oldTS); e != nil {
 			return e
 		}
+		if _, e := tx.ExecContext(c, `INSERT INTO manual_import_plan(id,actor,run_id,group_id,revision,choice_json,digest,expires_at,retry,job_id)
+            VALUES ('plan_used','a','r','g',1,'{}','d',?,0,'job_old_done')`, now.Add(-time.Hour).Unix()); e != nil {
+			return e
+		}
 		if _, e := tx.ExecContext(c, `INSERT INTO acquisition_order(id, work_id, canonical_episode_id, trigger_type, stage, status, failure_code, created_at, updated_at) VALUES ('ord_done', 'tv:1', 'tv:1:S01E01', 'subscription', 'deliver', 'succeeded', '', ?, ?), ('ord_unk', 'tv:1', 'tv:1:S01E02', 'subscription', 'transfer', 'waiting_user', 'unknown_remote', ?, ?)`,
 			oldTS, oldTS, oldTS, oldTS); e != nil {
 			return e
@@ -57,7 +61,10 @@ func TestPruneRuntimeAndRunMaintenance(t *testing.T) {
 	}
 	for i := 0; i < 8; i++ {
 		name := BackupFilename(now.AddDate(0, 0, -20+i))
-		if err := os.WriteFile(filepath.Join(backupDir, name), []byte("stub"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(backupDir, name), []byte("stub"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(filepath.Join(backupDir, name), backupOwnershipPath(backupDir, name)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -66,7 +73,7 @@ func TestPruneRuntimeAndRunMaintenance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunMaintenance failed: %v", err)
 	}
-	if report.Prune.ExpiredSessions != 1 || report.Prune.ExpiredNegativeCache != 1 || report.Prune.ExpiredImportPlans != 1 || report.Prune.PrunedJobs != 1 || report.Prune.PrunedOrderEvents != 1 {
+	if report.Prune.ExpiredSessions != 1 || report.Prune.ExpiredNegativeCache != 1 || report.Prune.ExpiredImportPlans != 1 || report.Prune.PrunedJobs != 0 || report.Prune.PrunedOrderEvents != 0 {
 		t.Fatalf("unexpected prune stats: %+v", report.Prune)
 	}
 	if len(report.PrunedBackups) != 2 {
@@ -84,6 +91,16 @@ func TestPruneRuntimeAndRunMaintenance(t *testing.T) {
 	if cnt != 1 {
 		t.Fatalf("running job must be preserved, got %d", cnt)
 	}
+	for _, q := range []string{
+		"SELECT COUNT(*) FROM job_run WHERE id='job_old_done'",
+		"SELECT COUNT(*) FROM manual_import_plan WHERE id='plan_used' AND job_id='job_old_done'",
+		"SELECT COUNT(*) FROM order_event WHERE order_id='ord_done'",
+	} {
+		if e := ds.Runtime.ReadDB().QueryRow(q).Scan(&cnt); e != nil || cnt != 1 {
+			t.Fatalf("lost durable receipt: %s (%d %v)", q, cnt, e)
+		}
+	}
+
 	_ = ds.Runtime.ReadDB().QueryRow(`SELECT COUNT(*) FROM link_negative_cache WHERE canonical_link_key='neg_perm'`).Scan(&cnt)
 	if cnt != 1 {
 		t.Fatalf("permanent negative cache must be preserved, got %d", cnt)

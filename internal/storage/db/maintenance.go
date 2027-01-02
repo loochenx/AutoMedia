@@ -24,8 +24,9 @@ type MaintenanceReport struct {
 }
 
 // PruneRuntime deletes expired hot runtime rows in a single transaction while preserving
-// active orders, active locks, and unknown_remote records.
-func (ds *DualStore) PruneRuntime(ctx context.Context, now time.Time, jobRetentionDays, taskEventRetentionDays int) (PruneStats, error) {
+// all durable job/order history and consumed import plans. The duration arguments
+// remain for compatibility; deleting provenance requires a separate archive protocol.
+func (ds *DualStore) PruneRuntime(ctx context.Context, now time.Time, _ int, _ int) (PruneStats, error) {
 	var stats PruneStats
 	if ds == nil || ds.Runtime == nil {
 		return stats, ErrClosed
@@ -43,36 +44,14 @@ func (ds *DualStore) PruneRuntime(ctx context.Context, now time.Time, jobRetenti
 		} else {
 			stats.ExpiredNegativeCache, _ = res.RowsAffected()
 		}
-		if res, err := tx.ExecContext(c, `DELETE FROM manual_import_plan WHERE expires_at < ?`, nowUnix); err != nil {
+		if res, err := tx.ExecContext(c, `DELETE FROM manual_import_plan WHERE job_id='' AND expires_at < ?`, nowUnix); err != nil {
 			return err
 		} else {
 			stats.ExpiredImportPlans, _ = res.RowsAffected()
 		}
-		if jobRetentionDays > 0 {
-			cutoff := now.AddDate(0, 0, -jobRetentionDays).UTC().Format(time.RFC3339)
-			if res, err := tx.ExecContext(c, `DELETE FROM job_run WHERE status IN ('succeeded','failed','cancelled') AND updated_at < ?`, cutoff); err != nil {
-				return err
-			} else {
-				stats.PrunedJobs, _ = res.RowsAffected()
-			}
-		}
-		if taskEventRetentionDays > 0 {
-			cutoff := now.AddDate(0, 0, -taskEventRetentionDays).UTC().Format(time.RFC3339)
-			if res, err := tx.ExecContext(c, `
-				DELETE FROM order_event
-				WHERE created_at < ?
-				  AND order_id NOT IN (
-				      SELECT id FROM acquisition_order
-				      WHERE status IN ('queued','running','waiting_resource','waiting_user')
-				         OR active_lock_key IS NOT NULL
-				         OR failure_code = 'unknown_remote'
-				  )
-			`, cutoff); err != nil {
-				return err
-			} else {
-				stats.PrunedOrderEvents, _ = res.RowsAffected()
-			}
-		}
+		// job_run and order_event are used as durable operation receipts,
+		// including manual import, source decisions and correction audits.
+		// A terminal status and age alone cannot establish disposability.
 		return nil
 	})
 	return stats, err

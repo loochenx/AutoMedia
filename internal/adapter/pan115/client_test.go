@@ -143,7 +143,7 @@ func TestSelectedShareReceivePostsOnlySnapshotLeafIDs(t *testing.T) {
 	}
 }
 
-func TestReadSharePaginatesNonStrictOnly(t *testing.T) {
+func TestReadShareDoesNotPaginateOrSubmitPartialSnapshot(t *testing.T) {
 	var offsets []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/share/snap" {
@@ -177,13 +177,9 @@ func TestReadSharePaginatesNonStrictOnly(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClient(ClientConfig{WebAPIBase: srv.URL}, NewCoordinator(0, nil))
-	snap, err := c.readShare(context.Background(), storage.AcquireRequest{SourceURL: "code115://paged"}, false)
-	if err != nil {
-		t.Fatalf("non-strict readShare: %v", err)
-	}
-	ids := extractShareRootIDs(snap)
-	if len(ids) != 125 || len(offsets) != 2 || offsets[0] != "0" || offsets[1] != "100" {
-		t.Fatalf("expected 125 items across 2 pages, got len=%d offsets=%v", len(ids), offsets)
+	_, err := c.Acquire(context.Background(), storage.AcquireRequest{SourceURL: "code115://paged", Mode: storage.AcquireShareReceive, TargetDirID: "1"})
+	if !errors.Is(err, ErrSharePreflight) || len(offsets) != 1 || offsets[0] != "0" {
+		t.Fatalf("partial snapshot should not submit or request a second page: %v %v", err, offsets)
 	}
 
 	offsets = nil

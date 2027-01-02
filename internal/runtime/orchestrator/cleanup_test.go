@@ -14,12 +14,15 @@ type stubTempCleaner struct {
 	rootCID string
 	folders []pan115.FolderEntry
 	deleted []string
+	reads   int
 }
 
 func (s *stubTempCleaner) LookupDirID(context.Context, string) (string, error) {
+	s.reads++
 	return s.rootCID, nil
 }
 func (s *stubTempCleaner) ListFolders(context.Context, string) (pan115.FolderListing, error) {
+	s.reads++
 	return pan115.FolderListing{CurrentCID: s.rootCID, Folders: s.folders}, nil
 }
 func (s *stubTempCleaner) DeleteDir(_ context.Context, dirID string) error {
@@ -70,15 +73,16 @@ func TestCleanOrphanTempDirsSafetyBoundaries(t *testing.T) {
 	// Shadow mode must be a complete no-op.
 	shadow := New(ds, nil, nil, nil, Config{ShadowMode: true})
 	shadow.SetDelivery(DeliveryDeps{CloudTempRoot: "/MediaTemp", Storage: cleaner})
-	if n, err := shadow.CleanOrphanTempDirs(ctx, 24*time.Hour); err != nil || n != 0 || len(cleaner.deleted) != 0 {
+	if n, err := shadow.CleanOrphanTempDirs(ctx, 24*time.Hour); err != nil || n != 0 || len(cleaner.deleted) != 0 || cleaner.reads != 0 {
 		t.Fatalf("shadow cleaned %d err=%v deleted=%v", n, err, cleaner.deleted)
 	}
 
-	// Live mode deletes ONLY _am_job_old_done (CID "1").
+	// A historical path name is not authority to query or delete a current directory.
+	// Even production maintenance must not enumerate this possibly replaced root.
 	live := New(ds, nil, nil, nil, Config{ShadowMode: false})
 	live.SetDelivery(DeliveryDeps{CloudTempRoot: "/MediaTemp", Storage: cleaner})
 	n, err := live.CleanOrphanTempDirs(ctx, 24*time.Hour)
-	if err != nil || n != 1 || len(cleaner.deleted) != 1 || cleaner.deleted[0] != "1" {
-		t.Fatalf("expected only CID 1 deleted, got n=%d err=%v deleted=%v", n, err, cleaner.deleted)
+	if err != nil || n != 0 || len(cleaner.deleted) != 0 || cleaner.reads != 0 {
+		t.Fatalf("scheduled cleanup touched provider: n=%d err=%v deleted=%v reads=%d", n, err, cleaner.deleted, cleaner.reads)
 	}
 }

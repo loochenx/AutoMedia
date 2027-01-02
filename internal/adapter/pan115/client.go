@@ -72,6 +72,12 @@ func NewClient(cfg ClientConfig, coord *Coordinator) *Client {
 
 func (c *Client) Name() string { return "pan115" }
 
+// MatchesCredential lets a management handler verify its bound account without
+// exposing the configured secret. Never substitute an imported drive record.
+func (c *Client) MatchesCredential(cookie string) bool {
+	return c != nil && cookie != "" && c.cfg.Cookie == cookie
+}
+
 func (c *Client) doJSON(ctx context.Context, prio Priority, method, targetURL string, form url.Values, extraHeaders map[string]string) (map[string]any, error) {
 	return c.doJSONDecoded(ctx, prio, method, targetURL, form, extraHeaders, nil)
 }
@@ -209,11 +215,19 @@ func (c *Client) getDirID(ctx context.Context, cleanPath string) (string, error)
 		return "", err
 	}
 	if !truthyState(payload["state"]) {
-		return "", fmt.Errorf("dir not found: %s", cleanPath)
+		msg := extractMessage(payload)
+		lower := strings.ToLower(msg)
+		if strings.Contains(msg, "登录") || strings.Contains(msg, "会话") || strings.Contains(lower, "cookie") {
+			return "", ErrAuthExpired
+		}
+		if strings.Contains(msg, "不存在") || lower == "not found" {
+			return "", fmt.Errorf("dir not found: %s", cleanPath)
+		}
+		return "", errors.New("115 directory lookup unverified")
 	}
 	id := stringField(payload, "id", "cid")
 	if id == "" || id == "0" {
-		return "", fmt.Errorf("dir not found: %s", cleanPath)
+		return "", errors.New("115 directory lookup missing CID")
 	}
 	return id, nil
 }
@@ -257,10 +271,10 @@ func (c *Client) ListFolders(ctx context.Context, cid string) (FolderListing, er
 		"aid":      {"1"},
 		"cid":      {cid},
 		"show_dir": {"1"},
-		"limit":    {"1000"},
+		"limit":    {"100"},
 		"offset":   {"0"},
 	}
-	payload, err := c.doJSON(ctx, PriorityP05Express, http.MethodGet, c.cfg.WebAPIBase+"/files?"+q.Encode(), nil, nil)
+	payload, err := c.doJSONDecoded(ctx, PriorityP05Express, http.MethodGet, c.cfg.WebAPIBase+"/files?"+q.Encode(), nil, nil, decodeSelectedSnapshot)
 	if err != nil {
 		return FolderListing{}, err
 	}
@@ -295,10 +309,25 @@ func (c *Client) ListFolders(ctx context.Context, cid string) (FolderListing, er
 			}
 		}
 	}
+	if len(listing.Crumbs) == 0 || listing.Crumbs[len(listing.Crumbs)-1].CID != cid {
+		return FolderListing{}, errors.New("115 folder scope unverified")
+	}
 	if cid != "0" && len(pathParts) > 0 {
 		listing.CurrentPath = "/" + strings.Join(pathParts, "/")
 	}
 	if rows, ok := payload["data"].([]any); ok {
+		if len(rows) > 100 {
+			return FolderListing{}, errors.New("115 folder page exceeds limit")
+		}
+		// A one-page browser cannot safely pretend to list every folder.
+		if _, hasCount := payload["count"]; hasCount {
+			n, e := strconv.Atoi(stringField(payload, "count"))
+			if e != nil || n != len(rows) {
+				return FolderListing{}, errors.New("115 folder listing incomplete")
+			}
+		} else if len(rows) == 100 {
+			return FolderListing{}, errors.New("115 folder completeness unverified")
+		}
 		for _, raw := range rows {
 			row, ok := raw.(map[string]any)
 			if !ok {
@@ -306,8 +335,10 @@ func (c *Client) ListFolders(ctx context.Context, cid string) (FolderListing, er
 			}
 			fid := stringField(row, "fid", "file_id")
 			fcid := stringField(row, "cid")
-			isDir := fid == "" || stringField(row, "file_type") == "0"
-			if !isDir || fcid == "" {
+			// A file's parent CID is not the ID of a child folder.
+			typ := stringField(row, "file_type")
+			isDir := fid == "" && (typ == "" || typ == "0")
+			if !isDir || !isDigitsOnly(fcid) || fcid == "0" || fcid == cid {
 				continue
 			}
 			name := stringField(row, "n", "name")
@@ -316,6 +347,8 @@ func (c *Client) ListFolders(ctx context.Context, cid string) (FolderListing, er
 			}
 			listing.Folders = append(listing.Folders, FolderEntry{CID: fcid, Name: name})
 		}
+	} else {
+		return FolderListing{}, errors.New("115 folder listing missing")
 	}
 	return listing, nil
 }
@@ -607,10 +640,9 @@ func (c *Client) readShare(ctx context.Context, req storage.AcquireRequest, stri
 		"offset":       {"0"},
 		"limit":        {"100"},
 	}
-	var snapshotDecoder func([]byte) (map[string]any, error)
-	if strict {
-		snapshotDecoder = decodeSelectedSnapshot
-	}
+	// Every share ID must survive decoding without float rounding or
+	// duplicate keys, including an ordinary (non-selected) share.
+	snapshotDecoder := decodeSelectedSnapshot
 	snap, err := c.doJSONDecoded(ctx, PriorityP05Express, http.MethodGet, c.cfg.WebAPIBase+"/share/snap?"+snapQ.Encode(), nil, nil, snapshotDecoder)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrSharePreflight, err)
@@ -618,45 +650,53 @@ func (c *Client) readShare(ctx context.Context, req storage.AcquireRequest, stri
 	if !truthyState(snap["state"]) {
 		return nil, classifyShareErr(snap)
 	}
-	if strict && (!selectedSnapshotBound(snap, shareCode, receiveCode) || !selectedSnapshotRootBound(snap)) {
+	if !selectedSnapshotBound(snap, shareCode, receiveCode) || !selectedSnapshotRootBound(snap) {
 		return nil, storage.ErrShareSelectionUnproven
 	}
 	if !strict {
-		const pageSize = 100
-		const maxPages = 20
+		// Normal share submission requires the complete first root snapshot.
+		// Never harvest additional pages: an incomplete or inconsistent
+		// snapshot must not become a partial successful receive.
+		var rows []any
+		var data map[string]any
 		if dataMap, ok := snap["data"].(map[string]any); ok {
-			if firstList, ok := dataMap["list"].([]any); ok {
-				total := int64Field(dataMap, "count")
-				merged := append([]any(nil), firstList...)
-				lastLen := len(firstList)
-				for page := 1; page < maxPages && lastLen == pageSize && total > int64(len(merged)); page++ {
-					pageQ := url.Values{
-						"share_code":   {shareCode},
-						"receive_code": {receiveCode},
-						"cid":          {"0"},
-						"offset":       {strconv.Itoa(len(merged))},
-						"limit":        {strconv.Itoa(pageSize)},
+			data = dataMap
+			rows, _ = data["list"].([]any)
+		} else {
+			rows, _ = snap["data"].([]any)
+		}
+		if len(rows) == 0 || len(rows) > 100 {
+			return nil, fmt.Errorf("%w: incomplete share snapshot", ErrSharePreflight)
+		}
+		for _, m := range []map[string]any{snap, data} {
+			for _, key := range []string{"has_more", "hasMore", "more"} {
+				if v, present := m[key]; present {
+					flag, _, valid := shareFlag(v)
+					if !valid || flag {
+						return nil, fmt.Errorf("%w: incomplete share snapshot", ErrSharePreflight)
 					}
-					nextSnap, pErr := c.doJSON(ctx, PriorityP05Express, http.MethodGet, c.cfg.WebAPIBase+"/share/snap?"+pageQ.Encode(), nil, nil)
-					if pErr != nil {
-						return nil, fmt.Errorf("%w: %w", ErrSharePreflight, pErr)
-					}
-					if !truthyState(nextSnap["state"]) {
-						return nil, classifyShareErr(nextSnap)
-					}
-					nextData, ok := nextSnap["data"].(map[string]any)
-					if !ok {
-						break
-					}
-					nextList, ok := nextData["list"].([]any)
-					if !ok || len(nextList) == 0 {
-						break
-					}
-					merged = append(merged, nextList...)
-					lastLen = len(nextList)
 				}
-				dataMap["list"] = merged
 			}
+			if _, ok := m["count"]; ok {
+				count, err := strconv.Atoi(stringField(m, "count"))
+				if err != nil || count != len(rows) {
+					return nil, fmt.Errorf("%w: incomplete share snapshot", ErrSharePreflight)
+				}
+			}
+		}
+		if len(rows) == 100 && stringField(snap, "count") == "" && stringField(data, "count") == "" {
+			return nil, fmt.Errorf("%w: incomplete share snapshot", ErrSharePreflight)
+		}
+		ids := extractShareRootIDs(snap)
+		seen := make(map[string]bool, len(ids))
+		if len(ids) != len(rows) {
+			return nil, fmt.Errorf("%w: invalid share snapshot", ErrSharePreflight)
+		}
+		for _, id := range ids {
+			if !isDigitsOnly(id) || id == "0" || seen[id] {
+				return nil, fmt.Errorf("%w: ambiguous share snapshot", ErrSharePreflight)
+			}
+			seen[id] = true
 		}
 	}
 	return snap, nil
@@ -725,10 +765,7 @@ func (c *Client) acquireShare(ctx context.Context, req storage.AcquireRequest, s
 	}
 	if !truthyState(recv["state"]) {
 		if stringField(recv, "errno", "errcode", "code") == "4100024" {
-			if selectFiles != nil {
-				return storage.AcquireResult{}, fmt.Errorf("%w: selected file receipt cannot be confirmed", ErrReceiveUnknown)
-			}
-			return storage.AcquireResult{ProviderTaskID: shareCode, Completed: true}, nil
+			return storage.AcquireResult{}, fmt.Errorf("%w: existing receive does not prove the requested destination", ErrReceiveUnknown)
 		}
 		err := classifyShareErr(recv)
 		if errors.Is(err, ErrShareExpired) || errors.Is(err, ErrAccessCodeInvalid) {
@@ -745,27 +782,37 @@ func (c *Client) acquireOffline(ctx context.Context, req storage.AcquireRequest)
 		"wp_path_id": {req.TargetDirID},
 	}
 	endpoint := c.cfg.OfflineBase + "/web/lixian/?ct=lixian&ac=add_task_url"
-	payload, err := c.doJSON(ctx, PriorityP05Express, http.MethodPost, endpoint, form, nil)
+	sent := false
+	payload, err := c.doJSONDecoded(ctx, PriorityP05Express, http.MethodPost, endpoint, form, nil, nil, func(c context.Context) error {
+		if req.BeforeReceive == nil {
+			return errors.New("offline submission permit missing")
+		}
+		if err := req.BeforeReceive(c); err != nil {
+			return err
+		}
+		sent = true
+		return nil
+	})
 	if err != nil {
-		return storage.AcquireResult{}, err
+		if !sent || errors.Is(err, operationgate.ErrRevoked) {
+			return storage.AcquireResult{}, fmt.Errorf("%w: %w", ErrSharePreflight, err)
+		}
+		return storage.AcquireResult{}, fmt.Errorf("%w: %w", ErrReceiveUnknown, err)
 	}
 	code := stringField(payload, "errno", "errcode", "code")
 	if !truthyState(payload["state"]) {
-		if code == "10008" || strings.Contains(extractMessage(payload), "任务已存在") {
-			return storage.AcquireResult{
-				ProviderTaskID: stringField(payload, "info_hash", "task_id", "id"),
-				Completed:      false,
-			}, nil
-		}
 		if code == "10004" {
 			return storage.AcquireResult{}, fmt.Errorf("%w: code=%s", ErrOfflineRejected, code)
 		}
-		return storage.AcquireResult{}, fmt.Errorf("offline submit failed (code=%s): %s", code, extractMessage(payload))
+		// An existing task or other refusal does not prove which directory
+		// or credentials were used; do not infer a reusable receipt.
+		return storage.AcquireResult{}, fmt.Errorf("%w: offline submit unconfirmed", ErrReceiveUnknown)
 	}
-	return storage.AcquireResult{
-		ProviderTaskID: stringField(payload, "info_hash", "task_id", "id"),
-		Completed:      false,
-	}, nil
+	id := stringField(payload, "info_hash", "task_id", "id")
+	if id == "" {
+		return storage.AcquireResult{}, fmt.Errorf("%w: offline receipt missing", ErrReceiveUnknown)
+	}
+	return storage.AcquireResult{ProviderTaskID: id, Completed: false}, nil
 }
 
 func (c *Client) PollOffline(ctx context.Context, providerTaskID string) (float64, bool, error) {
@@ -774,7 +821,10 @@ func (c *Client) PollOffline(ctx context.Context, providerTaskID string) (float6
 	if err != nil {
 		return 0, false, err
 	}
-	tasks, _ := payload["tasks"].([]any)
+	tasks, ok := payload["tasks"].([]any)
+	if !truthyState(payload["state"]) || !ok || strings.TrimSpace(providerTaskID) == "" {
+		return 0, false, errors.New("115 offline task status unverified")
+	}
 	for _, raw := range tasks {
 		row, ok := raw.(map[string]any)
 		if !ok {
@@ -791,11 +841,13 @@ func (c *Client) PollOffline(ctx context.Context, providerTaskID string) (float6
 			return 100, true, nil
 		case "9", "failed":
 			return percent, false, errors.New("115 offline task failed")
-		default:
+		case "0", "1", "processing", "pending":
 			return percent, false, nil
+		default:
+			return 0, false, errors.New("115 offline task status unverified")
 		}
 	}
-	return 0, false, nil
+	return 0, false, errors.New("115 offline task not observed")
 }
 
 func normalize115Path(p string) string {
@@ -849,7 +901,52 @@ func extractShareRootIDs(snap map[string]any) []string {
 		if !ok {
 			continue
 		}
-		if id := stringField(row, "fid", "file_id", "cid", "id"); id != "" {
+		fid, fOK := shareID(row["fid"])
+		alt, aOK := shareID(row["file_id"])
+		cid, cOK := shareID(row["cid"])
+		generic, gOK := shareID(row["id"])
+		if !fOK || !aOK || !cOK || !gOK {
+			return nil
+		}
+		var id string
+		if fid != "" || alt != "" {
+			id = fid
+			if id == "" {
+				id = alt
+			}
+			if alt != "" && alt != id || generic != "" && generic != id || cid != "" && cid != "0" {
+				return nil
+			}
+		} else {
+			id = cid
+			if id == "" {
+				id = generic
+			}
+			if generic != "" && generic != id {
+				return nil
+			}
+		}
+		isFile := fid != "" || alt != ""
+		if flag, present, ok := shareFlag(row["file_type"]); !ok || present && flag != isFile {
+			return nil
+		}
+		for _, key := range []string{"is_dir", "isDir", "is_directory", "isDirectory"} {
+			if flag, present, ok := shareFlag(row[key]); !ok || present && flag == isFile {
+				return nil
+			}
+		}
+		for _, key := range []string{"parent_id", "parentId", "parent_cid", "parentCid", "pid"} {
+			if v, present := row[key]; present {
+				parent, ok := shareID(v)
+				if !ok || parent != "0" {
+					return nil
+				}
+			}
+		}
+		if _, ok := shareName(row); !ok {
+			return nil
+		}
+		if id != "" {
 			ids = append(ids, id)
 		}
 	}

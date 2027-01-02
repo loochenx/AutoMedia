@@ -2485,28 +2485,21 @@ func TestBatch3SubscriptionAutoReconcileDashboardReadyzAndStrmSync(t *testing.T)
 		t.Fatalf("unexpected dashboard payload: %+v raw=%s", dash, rrDash.Body.String())
 	}
 
-	// 4. STRM generate creates only missing, skips existing & outside-root; rebuild re-signs existing.
-	rrGen := reqDo(http.MethodPost, "/api/v1/system/strm/generate", map[string]any{})
-	var syncRes struct{ Written, Skipped, Failed int }
-	if rrGen.Code != http.StatusOK || json.Unmarshal(rrGen.Body.Bytes(), &syncRes) != nil || syncRes.Written != 1 || syncRes.Skipped != 2 || syncRes.Failed != 0 {
-		t.Fatalf("strm generate = %d %s", rrGen.Code, rrGen.Body.String())
-	}
-	if b, _ := os.ReadFile(existingSTRM); string(b) != "old-content" {
-		t.Fatalf("generate overwrote existing strm: %q", string(b))
-	}
-	if b, _ := os.ReadFile(missingSTRM); !strings.Contains(string(b), "pickcode=pc2") {
-		t.Fatalf("generate did not write signed missing strm: %q", string(b))
-	}
-	if _, statErr := os.Stat(outsideSTRM); !os.IsNotExist(statErr) {
-		t.Fatalf("generate wrote outside localMediaRoot")
-	}
-
-	rrReb := reqDo(http.MethodPost, "/api/v1/system/strm/rebuild", map[string]any{})
-	if rrReb.Code != http.StatusOK || json.Unmarshal(rrReb.Body.Bytes(), &syncRes) != nil || syncRes.Written != 2 || syncRes.Skipped != 1 || syncRes.Failed != 0 {
-		t.Fatalf("strm rebuild = %d %s", rrReb.Code, rrReb.Body.String())
-	}
-	if b, _ := os.ReadFile(existingSTRM); !strings.Contains(string(b), "pickcode=pc1") {
-		t.Fatalf("rebuild did not re-sign existing strm: %q", string(b))
+	// No bulk write has per-asset evidence or an explicit safe scope. Neither
+	// generate nor rebuild may change a file just because media_asset is active.
+	for _, endpoint := range []string{"/api/v1/system/strm/generate", "/api/v1/system/strm/rebuild"} {
+		rr := reqDo(http.MethodPost, endpoint, map[string]any{})
+		if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), `"written":0`) {
+			t.Fatalf("unsafe bulk STRM write was not held: %s %d %s", endpoint, rr.Code, rr.Body.String())
+		}
+		if b, e := os.ReadFile(existingSTRM); e != nil || string(b) != "old-content" {
+			t.Fatalf("protected operation modified existing STRM: %q %v", b, e)
+		}
+		for _, name := range []string{missingSTRM, outsideSTRM} {
+			if _, e := os.Lstat(name); !os.IsNotExist(e) {
+				t.Fatalf("unexpected file write: %s %v", name, e)
+			}
+		}
 	}
 
 	// Shadow mode blocks STRM generate/rebuild.

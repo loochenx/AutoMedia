@@ -126,8 +126,15 @@ func (ds *DualStore) BackupCore(ctx context.Context, backupDir string, now time.
 	if ds == nil || ds.Core == nil || ds.Core.writeDB == nil {
 		return "", nil, ErrClosed
 	}
-	if err := os.MkdirAll(backupDir, 0o755); err != nil {
+	if err := os.MkdirAll(backupDir, 0o700); err != nil {
 		return "", nil, err
+	}
+	info, err := os.Lstat(backupDir)
+	if err != nil {
+		return "", nil, err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0022 != 0 {
+		return "", nil, errors.New("backup directory is not exclusively writable")
 	}
 	target := filepath.Join(backupDir, BackupFilename(now))
 	// Stage inside a private directory: VACUUM creates its destination itself;
@@ -156,6 +163,11 @@ func (ds *DualStore) BackupCore(ctx context.Context, backupDir string, now time.
 	// Same-filesystem, atomic, no-clobber publication; a same-time backup stays intact.
 	if err = os.Link(tmp, target); err != nil {
 		return "", nil, err
+	}
+	// Publish the ownership marker only after the snapshot itself exists.
+	// A crash between publications leaves a safe unmarked snapshot.
+	if err = os.Link(target, backupOwnershipPath(backupDir, filepath.Base(target))); err != nil {
+		return target, nil, err
 	}
 	pruned, err := PruneBackups(backupDir, "core-", keepCount)
 	if err != nil {

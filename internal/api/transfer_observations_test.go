@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,80 +24,69 @@ func TestTransferObservationsGetAndPost(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ds.Close(ctx)
-
 	now := time.Now().UTC().Format(time.RFC3339)
-	if err := ds.Runtime.Write(ctx, func(c context.Context, tx *sql.Tx) error {
-		if _, e := tx.ExecContext(c, `INSERT INTO acquisition_order(id, work_id, canonical_episode_id, trigger_type, stage, status, created_at, updated_at) VALUES
-				('ord_none', 'tv:1', 'tv:1:S01E01', 'subscription', 'search', 'waiting_resource', ?, ?),
-				('ord_done', 'tv:1', 'tv:1:S01E02', 'subscription', 'deliver', 'succeeded', ?, ?),
-				('ord_off', 'tv:1', 'tv:1:S01E03', 'subscription', 'transfer', 'waiting_user', ?, ?),
-				('ord_share', 'tv:1', 'tv:1:S01E04', 'subscription', 'transfer', 'waiting_user', ?, ?),
-				('ord_unbound', 'tv:1', 'tv:1:S01E05', 'subscription', 'transfer', 'waiting_user', ?, ?)`,
-			now, now, now, now, now, now, now, now, now, now); e != nil {
-			return e
+	if err = ds.Runtime.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		for i, rec := range []struct{ id, mode, state, cid, code string }{
+			{"none", "", "", "", ""},
+			{"done", "share_receive", "cleaned", "11", ""},
+			{"off", "offline_download", "polling", "", ""},
+			{"share", "share_receive", "unknown_remote", "33", "unknown_remote"},
+			{"unbound", "share_receive", "unknown_remote", "", "unknown_remote"},
+			{"false_done", "share_receive", "cleaned", "44", ""},
+			{"failed", "share_receive", "failed", "55", "unknown_remote"},
+			{"other_account", "share_receive", "cleaned", "66", ""},
+		} {
+			episode := []string{"e0", "e1", "e2", "e3", "e4", "e5", "e6", "e7"}[i]
+			_, e := tx.ExecContext(c, `INSERT INTO acquisition_order(id,work_id,canonical_episode_id,trigger_type,stage,status,created_at,updated_at) VALUES (?,'w',?,'subscription','transfer','waiting_user',?,?)`, rec.id, episode, now, now)
+			if e != nil {
+				return e
+			}
+			if rec.mode == "" {
+				continue
+			}
+			_, e = tx.ExecContext(c, `INSERT INTO transfer_execution(id,transfer_mode,canonical_link_key,source_url,idempotency_key,isolated_dir_path,isolated_dir_cid,provider_task_id,permit_json,state,error_code,created_at,updated_at)
+                VALUES (?,?,?,'',?,'/MediaTemp/_am_job_test',?,'hash123','{"account":"original-account"}',?,?,?,?)`, rec.id, rec.mode, rec.id, rec.id, rec.cid, rec.state, rec.code, now, now)
+			if e != nil {
+				return e
+			}
+			if _, e = tx.ExecContext(c, `INSERT INTO order_transfer_link(order_id,transfer_id) VALUES (?,?)`, rec.id, rec.id); e != nil {
+				return e
+			}
 		}
-		if _, e := tx.ExecContext(c, `INSERT INTO transfer_execution(id, transfer_mode, canonical_link_key, source_url, idempotency_key, isolated_dir_path, isolated_dir_cid, provider_task_id, state, created_at, updated_at) VALUES
-				('tr_done', 'share_receive', 'k1', '', 'ik1', '/MediaTemp/_am_job_1', '11', '', 'cleaned', ?, ?),
-				('tr_off', 'offline_download', 'k2', '', 'ik2', '/MediaTemp/_am_job_2', '', 'hash123', 'polling', ?, ?),
-				('tr_share', 'share_receive', 'k3', '', 'ik3', '/MediaTemp/_am_job_3', '33', '', 'unknown_remote', ?, ?),
-				('tr_unbound', 'share_receive', 'k4', '', 'ik4', '/MediaTemp/_am_job_4', '', '', 'unknown_remote', ?, ?)`,
-			now, now, now, now, now, now, now, now); e != nil {
-			return e
-		}
-		_, e := tx.ExecContext(c, `INSERT INTO order_transfer_link(order_id, transfer_id) VALUES
-				('ord_done', 'tr_done'),
-				('ord_off', 'tr_off'),
-				('ord_share', 'tr_share'),
-				('ord_unbound', 'tr_unbound')`)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = ds.Core.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		_, e := tx.ExecContext(c, `INSERT INTO asset_delivery_receipt VALUES
+          ('a','w','e1','done','done','pan115','original-account','111','/remote/f.mkv','/local/f.strm',?,?),
+          ('a_other','w','e0','false_done','false_done','pan115','original-account','222','/remote/g.mkv','/local/g.strm',?,?),
+          ('a_account','w','e7','other_account','other_account','pan115','different-account','333','/remote/j.mkv','/local/j.strm',?,?)`, digestString("a"), now, digestString("b"), now, digestString("c"), now)
 		return e
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	var offlineDone bool
-	var shareHasFile bool
-	mock115 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/", "/web/lixian/":
-			status := 1
-			if offlineDone {
-				status = 2
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"state": true,
-				"tasks": []map[string]any{{"info_hash": "hash123", "percentDone": 50, "status": status}},
-			})
-		case "/files":
-			rows := []map[string]any{}
-			if shareHasFile {
-				rows = append(rows, map[string]any{"fid": "99", "cid": "33", "n": "S01E04.mkv", "s": 100})
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "data": rows})
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
+	// Even if the currently attached account would return files/task status,
+	// none of these legacy records authorizes probing it.
+	var calls atomic.Int32
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Write([]byte(`{"state":true,"data":[{"fid":"999","cid":"33","n":"foreign.mkv"}],"tasks":[{"info_hash":"hash123","status":2}]}`))
 	}))
-	defer mock115.Close()
-
+	defer mock.Close()
 	coord := pan115.NewCoordinator(0, nil)
-	pan := pan115.NewClient(pan115.ClientConfig{Cookie: "UID=1; CID=2; SEID=3", WebAPIBase: mock115.URL, OfflineBase: mock115.URL}, coord)
+	pan := pan115.NewClient(pan115.ClientConfig{Cookie: "UID=1; CID=2; SEID=3", WebAPIBase: mock.URL, OfflineBase: mock.URL}, coord)
 	srv := NewServer(lifecycle.NewManager(), NewSSEHub(), coord, "", "7.4.3-test")
 	attachTestConfig(t, srv, ds)
 	srv.AttachStore(ds)
 	srv.AttachOrchestrator(orchestrator.New(ds, nil, nil, nil, orchestrator.Config{ShadowMode: false}))
 	srv.AttachPan115Client(pan)
 	h := srv.Handler()
-
 	cookies, csrf := loginForFenceTest(t, h)
-	do := func(method, path string, body any, withCSRF bool) *httptest.ResponseRecorder {
-		var rdr *bytes.Reader
-		if body != nil {
-			b, _ := json.Marshal(body)
-			rdr = bytes.NewReader(b)
-		} else {
-			rdr = bytes.NewReader(nil)
-		}
-		req := httptest.NewRequest(method, path, rdr)
+	do := func(method, id string, body any, withCSRF bool) *httptest.ResponseRecorder {
+		b, _ := json.Marshal(body)
+		req := httptest.NewRequest(method, "/api/v1/jobs/"+id+"/transfer-observations", bytes.NewReader(b))
 		req.Header.Set("Content-Type", "application/json")
 		for _, c := range cookies {
 			req.AddCookie(c)
@@ -108,58 +98,40 @@ func TestTransferObservationsGetAndPost(t *testing.T) {
 		h.ServeHTTP(rr, req)
 		return rr
 	}
-	readView := func(rr *httptest.ResponseRecorder) transferObservationView {
+	view := func(rr *httptest.ResponseRecorder) transferObservationView {
 		t.Helper()
 		var v transferObservationView
-		if err := json.Unmarshal(rr.Body.Bytes(), &v); err != nil {
-			t.Fatalf("decode %s: %v", rr.Body.String(), err)
+		if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &v) != nil {
+			t.Fatalf("response %d %s", rr.Code, rr.Body.String())
 		}
 		return v
 	}
-
-	if v := readView(do(http.MethodGet, "/api/v1/jobs/ord_none/transfer-observations", nil, false)); v.Availability != "no_request" {
-		t.Fatalf("ord_none = %+v", v)
+	if v := view(do(http.MethodGet, "none", nil, false)); v.Availability != "no_request" {
+		t.Fatalf("%+v", v)
 	}
-	if v := readView(do(http.MethodGet, "/api/v1/jobs/ord_done/transfer-observations", nil, false)); v.Availability != "resolved" || v.Confirmed == nil || *v.Confirmed != "completed" {
-		t.Fatalf("ord_done = %+v", v)
+	if v := view(do(http.MethodGet, "done", nil, false)); v.Availability != "resolved" || v.Confirmed == nil || *v.Confirmed != "completed" {
+		t.Fatalf("%+v", v)
 	}
-	if v := readView(do(http.MethodGet, "/api/v1/jobs/ord_unbound/transfer-observations", nil, false)); v.Availability != "unbound" {
-		t.Fatalf("ord_unbound = %+v", v)
+	op := map[string]any{"scopeKey": "stale-scope", "operationId": "one"}
+	for _, id := range []string{"off", "share", "unbound", "false_done", "failed", "other_account"} {
+		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPost} {
+			v := view(do(method, id, op, true))
+			if v.Availability != "unbound" || v.Confirmed != nil || v.ScopeKey != nil {
+				t.Fatalf("%s %s false fact: %+v", method, id, v)
+			}
+		}
 	}
-
-	offView := readView(do(http.MethodGet, "/api/v1/jobs/ord_off/transfer-observations", nil, false))
-	if offView.Availability != "available" || offView.ScopeKey == nil {
-		t.Fatalf("ord_off = %+v", offView)
+	if rr := do(http.MethodPost, "share", op, false); rr.Code != http.StatusForbidden {
+		t.Fatalf("CSRF bypass %d", rr.Code)
 	}
-	if rr := do(http.MethodPost, "/api/v1/jobs/ord_off/transfer-observations", map[string]any{"scopeKey": *offView.ScopeKey, "operationId": "op-1"}, false); rr.Code != http.StatusForbidden {
-		t.Fatalf("POST without CSRF = %d, want 403", rr.Code)
+	if rr := do(http.MethodPost, "share", map[string]any{"scopeKey": "", "operationId": "x"}, true); rr.Code != http.StatusBadRequest {
+		t.Fatalf("empty scope %d", rr.Code)
 	}
-	if rr := do(http.MethodPost, "/api/v1/jobs/ord_off/transfer-observations", map[string]any{"scopeKey": "", "operationId": "op-1"}, true); rr.Code != http.StatusBadRequest {
-		t.Fatalf("POST empty scopeKey = %d, want 400", rr.Code)
-	}
-	if v := readView(do(http.MethodPost, "/api/v1/jobs/ord_off/transfer-observations", map[string]any{"scopeKey": "stale:1", "operationId": "op-1"}, true)); v.Latest == nil || *v.Latest != "changed" {
-		t.Fatalf("stale scopeKey = %+v", v)
-	}
-	if v := readView(do(http.MethodPost, "/api/v1/jobs/ord_off/transfer-observations", map[string]any{"scopeKey": *offView.ScopeKey, "operationId": "op-2"}, true)); v.Latest == nil || *v.Latest != "processing" {
-		t.Fatalf("offline processing = %+v", v)
-	}
-	offlineDone = true
-	if v := readView(do(http.MethodPost, "/api/v1/jobs/ord_off/transfer-observations", map[string]any{"scopeKey": *offView.ScopeKey, "operationId": "op-3"}, true)); v.Latest == nil || *v.Latest != "completed" {
-		t.Fatalf("offline completed = %+v", v)
-	}
-
-	shareView := readView(do(http.MethodGet, "/api/v1/jobs/ord_share/transfer-observations", nil, false))
-	if v := readView(do(http.MethodPost, "/api/v1/jobs/ord_share/transfer-observations", map[string]any{"scopeKey": *shareView.ScopeKey, "operationId": "op-4"}, true)); v.Latest == nil || *v.Latest != "unconfirmed" {
-		t.Fatalf("share empty = %+v", v)
-	}
-	shareHasFile = true
-	if v := readView(do(http.MethodPost, "/api/v1/jobs/ord_share/transfer-observations", map[string]any{"scopeKey": *shareView.ScopeKey, "operationId": "op-5"}, true)); v.Latest == nil || *v.Latest != "completed" {
-		t.Fatalf("share completed = %+v", v)
-	}
-
-	// Circuit open -> protected
 	_ = coord.Do(ctx, pan115.PriorityP0Playback, func(context.Context) error { return pan115.ErrRiskControl })
-	if v := readView(do(http.MethodGet, "/api/v1/jobs/ord_share/transfer-observations", nil, false)); v.Availability != "protected" || v.Latest == nil || *v.Latest != "protected" {
-		t.Fatalf("protected = %+v", v)
+	if v := view(do(http.MethodGet, "share", nil, false)); v.Availability != "protected" || v.Confirmed != nil {
+		t.Fatalf("%+v", v)
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("historical observations made %d provider requests", n)
 	}
 }
