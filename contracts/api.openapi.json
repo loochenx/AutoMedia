@@ -37480,38 +37480,8 @@
     "/api/v1/tasks/{taskId}/release-unknown-remote": {
       "post": {
         "operationId": "releaseUnknownRemote",
-        "summary": "Confirm release of one unknown remote task",
+        "summary": "Inspect request to release one unknown remote task (currently protected)",
         "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "id": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "string"
-                    },
-                    "failureCode": {
-                      "type": "string"
-                    },
-                    "releasedTransfers": {
-                      "type": "integer"
-                    }
-                  },
-                  "required": [
-                    "id",
-                    "status",
-                    "failureCode",
-                    "releasedTransfers"
-                  ]
-                }
-              }
-            }
-          },
           "400": {
             "description": "Invalid request"
           },
@@ -37519,10 +37489,13 @@
             "description": "Authentication required"
           },
           "409": {
-            "description": "Evidence or operation conflict"
+            "description": "Original provider evidence is missing or task state is incompatible; no lock is released."
           },
           "503": {
             "description": "Unavailable"
+          },
+          "404": {
+            "description": "Task not found"
           }
         },
         "requestBody": {
@@ -37556,7 +37529,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "description": "A human reason alone does not prove provider non-acceptance. The route currently returns conflict and preserves the task, remote evidence, and deduplication fence; it cannot authorize a new transfer."
       }
     },
     "/api/v7/health": {

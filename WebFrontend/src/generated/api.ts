@@ -4579,7 +4579,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Confirm release of one unknown remote task */
+        /**
+         * Inspect request to release one unknown remote task (currently protected)
+         * @description A human reason alone does not prove provider non-acceptance. The route currently returns conflict and preserves the task, remote evidence, and deduplication fence; it cannot authorize a new transfer.
+         */
         post: operations["releaseUnknownRemote"];
         delete?: never;
         options?: never;
@@ -21267,20 +21270,6 @@ export interface operations {
             };
         };
         responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        id: string;
-                        status: string;
-                        failureCode: string;
-                        releasedTransfers: number;
-                    };
-                };
-            };
             /** @description Invalid request */
             400: {
                 headers: {
@@ -21295,7 +21284,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Evidence or operation conflict */
+            /** @description Task not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Original provider evidence is missing or task state is incompatible; no lock is released. */
             409: {
                 headers: {
                     [name: string]: unknown;
