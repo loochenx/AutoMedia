@@ -168,6 +168,7 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("POST /api/v1/resources/recheck-permanent", s.withV6Auth(s.handleV6ResourcesCheck))
 	s.mux.HandleFunc("GET /api/v1/resources/{id}", s.withV6Auth(s.handleV6ResourceDetail))
 	s.mux.HandleFunc("GET /api/v1/resources/{id}/episode-resolution", s.withV6Auth(s.handleV6ResourceEpisodeResolution))
+	s.mux.HandleFunc("PUT /api/v1/resources/{id}/episode-resolution", s.withV6Auth(s.handleV6ResourceEpisodeResolutionPut))
 
 	s.mux.HandleFunc("GET /api/v1/operations", s.withV6Auth(s.handleV6OperationsList))
 	s.mux.HandleFunc("POST /api/v1/operations/{id}/run", s.withV6Auth(s.handleV6OperationRun))
@@ -424,7 +425,29 @@ func (s *Server) loadCloudDrives() []map[string]any {
 			circuitState = "open"
 		}
 		// A configured worker cookie is not an account-specific provider probe.
-		const capState = "unknown"
+		capState := "unknown"
+		caps := map[string]string{
+			"account":        capState,
+			"files":          capState,
+			"folders":        capState,
+			"receiveHistory": capState,
+			"shareReceive":   capState,
+		}
+		var credValid any
+		var checkedAt any
+		if probe, ok := s.getDriveProbe(d.ID); ok && !circuitOpen {
+			if probe.CredentialValid != nil {
+				credValid = *probe.CredentialValid
+			}
+			if len(probe.Capabilities) > 0 {
+				for k, v := range probe.Capabilities {
+					caps[k] = v
+				}
+			}
+			if probe.CheckedAt != "" {
+				checkedAt = probe.CheckedAt
+			}
+		}
 		out = append(out, map[string]any{
 			"id":                   d.ID,
 			"name":                 d.Name,
@@ -434,17 +457,11 @@ func (s *Server) loadCloudDrives() []map[string]any {
 			"configured":           true,
 			"cookieConfigured":     cookieReady,
 			"credentialConfigured": cookieReady,
-			"credentialValid":      nil,
+			"credentialValid":      credValid,
 			"circuitState":         circuitState,
-			"capabilities": map[string]string{
-				"account":        capState,
-				"files":          capState,
-				"folders":        capState,
-				"receiveHistory": capState,
-				"shareReceive":   capState,
-			},
-			"capabilityCheckedAt": nil,
-			"configs":             []any{},
+			"capabilities":         caps,
+			"capabilityCheckedAt":  checkedAt,
+			"configs":              []any{},
 		})
 	}
 	return out
@@ -2036,6 +2053,52 @@ func (s *Server) handleV6ResourceEpisodeResolution(w http.ResponseWriter, r *htt
 	if parts := strings.SplitN(workID, ":", 2); len(parts) == 2 {
 		tmdbID, _ = strconv.Atoi(parts[1])
 	}
+
+	// Read optional persisted manual episode resolution override.
+	savedRev := 1
+	savedMode := "auto"
+	var savedVariant any
+	var savedSourceTMDB any
+	savedStatus := ""
+	var savedTargets []map[string]any
+	var pMode, pVariant, pTargetsJSON, pStatus string
+	var pSourceTMDB sql.NullInt64
+	if pErr := s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `
+		SELECT mode, COALESCE(variant_id, ''), source_tmdb_id, COALESCE(targets_json, '[]'), status, revision
+		FROM resource_episode_resolution WHERE resource_id = ?
+	`, resID).Scan(&pMode, &pVariant, &pSourceTMDB, &pTargetsJSON, &pStatus, &savedRev); pErr == nil {
+		if pMode != "" {
+			savedMode = pMode
+		}
+		if pVariant != "" {
+			savedVariant = pVariant
+		}
+		if pSourceTMDB.Valid {
+			savedSourceTMDB = int(pSourceTMDB.Int64)
+		}
+		savedStatus = pStatus
+		_ = json.Unmarshal([]byte(pTargetsJSON), &savedTargets)
+	}
+
+	selectedMode := savedMode
+	selectedVariant := savedVariant
+	selectedSourceTMDB := savedSourceTMDB
+	if pm := strings.TrimSpace(r.URL.Query().Get("previewMode")); pm != "" {
+		selectedMode = pm
+		if pv := strings.TrimSpace(r.URL.Query().Get("previewVariantId")); pv != "" {
+			selectedVariant = pv
+		} else {
+			selectedVariant = nil
+		}
+		if ps := strings.TrimSpace(r.URL.Query().Get("previewSourceTmdbId")); ps != "" {
+			if n, convErr := strconv.Atoi(ps); convErr == nil {
+				selectedSourceTMDB = n
+			}
+		} else {
+			selectedSourceTMDB = nil
+		}
+	}
+
 	var sn, ep int
 	if _, scanErr := fmt.Sscanf(strings.ToUpper(strings.TrimSpace(cov)), "S%dE%d", &sn, &ep); scanErr == nil && ep > 0 {
 		status := "ambiguous"
@@ -2044,12 +2107,20 @@ func (s *Server) handleV6ResourceEpisodeResolution(w http.ResponseWriter, r *htt
 		} else if matched == 1 {
 			status = "resolved"
 		}
+		if savedStatus != "" {
+			status = savedStatus
+		}
 		if reason == "" {
 			reason = status
 		}
 		var primaryTMDB any
 		var targets []map[string]any
-		if tmdbID > 0 {
+		if len(savedTargets) > 0 {
+			targets = savedTargets
+			if tmdbID > 0 {
+				primaryTMDB = tmdbID
+			}
+		} else if tmdbID > 0 {
 			primaryTMDB = tmdbID
 			coord := map[string]any{"season": sn, "episode": ep}
 			targets = []map[string]any{
@@ -2073,12 +2144,12 @@ func (s *Server) handleV6ResourceEpisodeResolution(w http.ResponseWriter, r *htt
 			"declaredEpisode": ep,
 			"status":          status,
 			"reason":          reason,
-			"revision":        1,
+			"revision":        savedRev,
 			"pendingDecision": nil,
 			"selected": map[string]any{
-				"mode":         "auto",
-				"sourceTmdbId": nil,
-				"variantId":    nil,
+				"mode":         selectedMode,
+				"sourceTmdbId": selectedSourceTMDB,
+				"variantId":    selectedVariant,
 			},
 			"targets": targets,
 		})
@@ -2101,6 +2172,130 @@ func (s *Server) handleV6ResourceEpisodeResolution(w http.ResponseWriter, r *htt
 		"pending":       false,
 		"preview":       r.URL.Query().Get("previewMode") != "",
 		"seriesOptions": seriesOptions,
+	})
+}
+
+func (s *Server) handleV6ResourceEpisodeResolutionPut(w http.ResponseWriter, r *http.Request) {
+	if s.isShadowMode() || s.store == nil || s.store.Runtime == nil {
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "影子模式或运行库未就绪，不可修改剧集编号"})
+		return
+	}
+	resID := strings.TrimSpace(r.PathValue("id"))
+	var req struct {
+		StatementID      string `json:"statementId"`
+		OriginID         string `json:"originId"`
+		Episodes         []int  `json:"episodes"`
+		ExpectedRevision int    `json:"expectedRevision"`
+		Mode             string `json:"mode"`
+		VariantID        *string `json:"variantId"`
+		SourceTMDBID     *int   `json:"sourceTmdbId"`
+		ExpectedTargets  []struct {
+			DeclaredEpisode int    `json:"declaredEpisode"`
+			EpisodeID       string `json:"episodeId"`
+			Output          *struct {
+				TMDBID  int `json:"tmdbId"`
+				Season  int `json:"season"`
+				Episode int `json:"episode"`
+			} `json:"output"`
+		} `json:"expectedTargets"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "编号参数格式无效"})
+		return
+	}
+	validModes := map[string]bool{"auto": true, "native": true, "continuous": true, "seasonal": true}
+	if !validModes[req.Mode] || len(req.Episodes) == 0 || req.StatementID != "stmt_"+resID {
+		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "编号确认参数不完整或声明不匹配"})
+		return
+	}
+
+	var notFound, conflict bool
+	nextRev := 0
+	now := time.Now().UTC().Format(time.RFC3339)
+	variant := ""
+	if req.VariantID != nil {
+		variant = strings.TrimSpace(*req.VariantID)
+	}
+	var srcTMDB any
+	if req.SourceTMDBID != nil {
+		srcTMDB = *req.SourceTMDBID
+	}
+	targetRows := make([]map[string]any, 0, len(req.ExpectedTargets))
+	for _, t := range req.ExpectedTargets {
+		row := map[string]any{"episodeId": t.EpisodeID}
+		if t.Output != nil {
+			coord := map[string]any{"season": t.Output.Season, "episode": t.Output.Episode}
+			row["output"] = map[string]any{"tmdbId": t.Output.TMDBID, "season": t.Output.Season, "episode": t.Output.Episode}
+			row["continuous"] = []map[string]any{coord}
+			row["seasonal"] = []map[string]any{coord}
+		}
+		targetRows = append(targetRows, row)
+	}
+	targetsJSON, _ := json.Marshal(targetRows)
+
+	err := s.store.Runtime.Write(r.Context(), func(c context.Context, tx *sql.Tx) error {
+		var exists string
+		if qErr := tx.QueryRowContext(c, `SELECT id FROM discovered_resource WHERE id = ?`, resID).Scan(&exists); errors.Is(qErr, sql.ErrNoRows) {
+			notFound = true
+			return nil
+		} else if qErr != nil {
+			return qErr
+		}
+		curRev := 1
+		qErr := tx.QueryRowContext(c, `SELECT revision FROM resource_episode_resolution WHERE resource_id = ?`, resID).Scan(&curRev)
+		if qErr != nil && !errors.Is(qErr, sql.ErrNoRows) {
+			return qErr
+		}
+		if req.ExpectedRevision != curRev {
+			conflict = true
+			return nil
+		}
+		nextRev = curRev + 1
+		if _, uErr := tx.ExecContext(c, `
+			INSERT INTO resource_episode_resolution(resource_id, statement_id, origin_id, mode, variant_id, source_tmdb_id, targets_json, revision, status, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'resolved', ?)
+			ON CONFLICT(resource_id) DO UPDATE SET
+				statement_id = excluded.statement_id,
+				origin_id = excluded.origin_id,
+				mode = excluded.mode,
+				variant_id = excluded.variant_id,
+				source_tmdb_id = excluded.source_tmdb_id,
+				targets_json = excluded.targets_json,
+				revision = excluded.revision,
+				status = 'resolved',
+				updated_at = excluded.updated_at
+		`, resID, req.StatementID, req.OriginID, req.Mode, variant, srcTMDB, string(targetsJSON), nextRev, now); uErr != nil {
+			return uErr
+		}
+		if len(req.ExpectedTargets) == 1 && req.ExpectedTargets[0].Output != nil && req.ExpectedTargets[0].Output.Episode > 0 {
+			out := req.ExpectedTargets[0].Output
+			cov := fmt.Sprintf("S%02dE%02d", out.Season, out.Episode)
+			if _, uErr := tx.ExecContext(c, `
+				UPDATE discovered_resource
+				SET coverage_label = ?, matched = 1, resolve_reason = 'manual_resolution', updated_at = ?
+				WHERE id = ?
+			`, cov, now, resID); uErr != nil {
+				return uErr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": "保存剧集编号确认失败"})
+		return
+	}
+	if notFound {
+		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "资源不存在"})
+		return
+	}
+	if conflict {
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "编号版本已变化，请刷新后重试"})
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"statementId": req.StatementID,
+		"revision":    nextRev,
+		"status":      "resolved",
 	})
 }
 

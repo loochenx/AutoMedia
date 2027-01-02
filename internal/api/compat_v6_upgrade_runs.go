@@ -753,3 +753,107 @@ func (s *Server) handleV6UpgradeRunConfirm(w http.ResponseWriter, r *http.Reques
 
 	problem(w, 409, "缺少实际媒体交付凭据，未开放洗版替换")
 }
+
+func (s *Server) findOrganizePlan(ctx context.Context, key string) (persistedUpgradeRun, int, bool) {
+	runs := s.loadUpgradeRuns(ctx, "", "", 200)
+	for _, run := range runs {
+		if run.ID == key {
+			return run, -1, true
+		}
+		if idx, _, ok := findUpgradeRunItem(&run, key); ok {
+			return run, idx, true
+		}
+	}
+	return persistedUpgradeRun{}, -1, false
+}
+
+func (s *Server) handleV6OrganizePlanGet(w http.ResponseWriter, r *http.Request) {
+	key := strings.TrimSpace(r.PathValue("key"))
+	run, idx, ok := s.findOrganizePlan(r.Context(), key)
+	if !ok {
+		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "整理计划不存在"})
+		return
+	}
+	var item any
+	state := run.State
+	if idx >= 0 {
+		item = run.Items[idx]
+		if st, _ := run.Items[idx]["state"].(string); st != "" {
+			state = st
+		}
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"id":      key,
+		"runId":   run.ID,
+		"state":   state,
+		"version": run.Version,
+		"item":    item,
+	})
+}
+
+func (s *Server) handleV6OrganizePlanCancel(w http.ResponseWriter, r *http.Request) {
+	key := strings.TrimSpace(r.PathValue("key"))
+	var req struct {
+		OperationID string `json:"operationId"`
+		Version     int    `json:"version"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "取消参数无效"})
+		return
+	}
+	if req.OperationID != "" {
+		if existing, ok := s.loadUpgradeRunOp(r.Context(), "orgplan:"+key, "cancel", req.OperationID); ok {
+			WriteJSON(w, http.StatusOK, map[string]any{
+				"id":      key,
+				"version": existing.Version,
+			})
+			return
+		}
+	}
+	if s.isShadowMode() {
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "影子只读模式不可取消整理计划"})
+		return
+	}
+	run, idx, ok := s.findOrganizePlan(r.Context(), key)
+	if !ok {
+		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "整理计划不存在"})
+		return
+	}
+	if run.State != "preview" || (req.Version > 0 && req.Version != run.Version) {
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "整理计划状态或版本已变化，无法取消"})
+		return
+	}
+	jobStatus := "succeeded"
+	if idx >= 0 {
+		itemState, _ := run.Items[idx]["state"].(string)
+		if itemState == "cancelled" || itemState == "succeeded" || itemState == "running" || itemState == "executing" {
+			WriteJSON(w, http.StatusConflict, map[string]string{"detail": "该整理项已执行或已结束，无法取消"})
+			return
+		}
+		run.Items[idx]["state"] = "cancelled"
+		delete(run.Items[idx], "cancellablePlanVersion")
+	} else {
+		run.State = "cancelled"
+		jobStatus = "cancelled"
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	run.Version++
+	run.UpdatedAt = now
+	if err := s.saveUpgradeRun(r.Context(), run, jobStatus); err != nil {
+		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
+		return
+	}
+	if req.OperationID != "" {
+		_ = s.saveUpgradeRunOp(r.Context(), persistedUpgradeRunOp{
+			OperationID: req.OperationID,
+			RunID:       "orgplan:" + key,
+			Verb:        "cancel",
+			Version:     run.Version,
+			CreatedAt:   now,
+		})
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"id":      key,
+		"version": run.Version,
+	})
+}

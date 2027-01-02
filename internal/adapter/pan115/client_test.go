@@ -195,3 +195,58 @@ func TestReadSharePaginatesNonStrictOnly(t *testing.T) {
 		t.Fatalf("strict readShare must only fetch first snapshot, got offsets=%v", offsets)
 	}
 }
+
+func TestListFoldersAndProbeDirExists(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/files":
+			if r.URL.Query().Get("cid") == "99" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"state": true,
+					"path": []map[string]any{
+						{"cid": "0", "name": "根目录"},
+						{"cid": "99", "name": "Media"},
+					},
+					"data": []map[string]any{
+						{"cid": "101", "n": "TV", "file_type": "0"},
+						{"fid": "555", "cid": "99", "n": "movie.mkv", "file_type": "1"},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": false, "error": "请先登录"})
+		case "/files/getid":
+			if r.URL.Query().Get("path") == "/Media" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "id": "99"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": false, "error": "not found"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(ClientConfig{WebAPIBase: srv.URL}, NewCoordinator(0, nil))
+	if _, err := c.ListFolders(context.Background(), "abc"); err == nil {
+		t.Fatal("expected error for non-digit cid")
+	}
+	listing, err := c.ListFolders(context.Background(), "99")
+	if err != nil {
+		t.Fatalf("ListFolders: %v", err)
+	}
+	if listing.CurrentCID != "99" || listing.CurrentPath != "/Media" || len(listing.Crumbs) != 2 || len(listing.Folders) != 1 || listing.Folders[0].Name != "TV" {
+		t.Fatalf("unexpected listing: %+v", listing)
+	}
+	if _, err := c.ListFolders(context.Background(), "0"); !errors.Is(err, ErrAuthExpired) {
+		t.Fatalf("expected ErrAuthExpired, got %v", err)
+	}
+	exists, err := c.ProbeDirExists(context.Background(), "/Media")
+	if err != nil || !exists {
+		t.Fatalf("ProbeDirExists(/Media) = %v %v", exists, err)
+	}
+	exists, err = c.ProbeDirExists(context.Background(), "/Missing")
+	if err != nil || exists {
+		t.Fatalf("ProbeDirExists(/Missing) = %v %v", exists, err)
+	}
+}

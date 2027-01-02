@@ -2209,3 +2209,149 @@ func TestV6SubscriptionHistoryUsesCanonicalColumns(t *testing.T) {
 		t.Fatalf("unexpected second page: %+v next=%v", out.Items, out.NextOffset)
 	}
 }
+
+func TestV6EpisodeResolutionPutOrganizeCancelAndLiveDriveProbes(t *testing.T) {
+	ctx := context.Background()
+	ds, err := db.OpenDualStore(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close(ctx)
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	if err := ds.Core.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		_, e := tx.ExecContext(c, `
+			INSERT INTO app_config(section, key, value_json, updated_at) VALUES
+				('cloud_drive', 'v6_imported', '[{"id":"d1","name":"主力115","kind":"pan115","isDefault":true}]', ?);
+		`, now)
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runPayload, _ := json.Marshal(persistedUpgradeRun{
+		ID:      "upg_1",
+		Version: 1,
+		State:   "preview",
+		Items: []map[string]any{
+			{"id": "plan_item_1", "state": "review", "cancellablePlanVersion": 1},
+		},
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	if err := ds.Runtime.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		if _, e := tx.ExecContext(c, `INSERT INTO discovered_resource(id, work_id, work_title, title, share_url, matched, blocked, resolve_reason, coverage_label, link_state, created_at, updated_at)
+			VALUES('res_ep1', 'tv:500', '剧集A', '剧集A S01E01', 'code115://s1', 0, 0, 'ambiguous', 'S01E01', 'unchecked', ?, ?)`, now, now); e != nil {
+			return e
+		}
+		_, e := tx.ExecContext(c, `INSERT INTO job_run(id, job_kind, lane, status, payload_json, created_at, updated_at)
+			VALUES('upg_1', 'upgrade_run', 'express', 'succeeded', ?, ?, ?)`, string(runPayload), now, now)
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mock115 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/files":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"state": true,
+				"path":  []map[string]any{{"cid": "0", "name": "根目录"}},
+				"data":  []map[string]any{{"cid": "42", "n": "Media", "file_type": "0"}},
+			})
+		case "/files/getid":
+			if r.URL.Query().Get("path") == "/Media" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "id": "42"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": false, "error": "not found"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mock115.Close()
+
+	coord := pan115.NewCoordinator(0, nil)
+	pan := pan115.NewClient(pan115.ClientConfig{Cookie: "UID=1; CID=2; SEID=3", WebAPIBase: mock115.URL}, coord)
+	srv := NewServer(lifecycle.NewManager(), NewSSEHub(), coord, "", "7.4.3-test")
+	seedLegacyHTTPSettings(t, ds, `{"pan115DriveId":"d1","pan115Cookie":"UID=1; CID=2; SEID=3","tempDir":"/MediaTemp","targetDir":"/Media","recycleDir":"/MediaRecycle"}`)
+	attachTestConfig(t, srv, ds)
+	srv.AttachStore(ds)
+	srv.AttachOrchestrator(orchestrator.New(ds, nil, nil, nil, orchestrator.Config{ShadowMode: false}))
+	srv.AttachPan115Client(pan)
+	h := srv.Handler()
+
+	cookies, csrf := loginForFenceTest(t, h)
+	reqDo := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr *bytes.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, rdr)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", csrf)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// 1. PUT episode-resolution + GET persistence + preview
+	putBody := map[string]any{
+		"statementId":      "stmt_res_ep1",
+		"originId":         "origin_res_ep1",
+		"episodes":         []int{1},
+		"expectedRevision": 1,
+		"mode":             "seasonal",
+		"expectedTargets": []map[string]any{
+			{"declaredEpisode": 1, "episodeId": "tv:500:S02E01", "output": map[string]any{"tmdbId": 500, "season": 2, "episode": 1}},
+		},
+	}
+	if rr := reqDo(http.MethodPut, "/api/v1/resources/res_ep1/episode-resolution", putBody); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"revision":2`) {
+		t.Fatalf("PUT episode-resolution = %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := reqDo(http.MethodPut, "/api/v1/resources/res_ep1/episode-resolution", putBody); rr.Code != http.StatusConflict {
+		t.Fatalf("stale PUT episode-resolution = %d, want 409", rr.Code)
+	}
+	if rr := reqDo(http.MethodGet, "/api/v1/resources/res_ep1/episode-resolution", nil); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"mode":"seasonal"`) || !strings.Contains(rr.Body.String(), `"revision":2`) {
+		t.Fatalf("GET saved episode-resolution = %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := reqDo(http.MethodGet, "/api/v1/resources/res_ep1/episode-resolution?previewMode=continuous", nil); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"mode":"continuous"`) || !strings.Contains(rr.Body.String(), `"preview":true`) {
+		t.Fatalf("GET preview episode-resolution = %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 2. GET & POST organize-plans/{key}/cancel (+ idempotency)
+	if rr := reqDo(http.MethodGet, "/api/v1/organize-plans/plan_item_1", nil); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"runId":"upg_1"`) {
+		t.Fatalf("GET organize-plan = %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := reqDo(http.MethodPost, "/api/v1/organize-plans/missing_plan/cancel", map[string]any{"operationId": "op-m", "version": 1}); rr.Code != http.StatusNotFound {
+		t.Fatalf("missing organize-plan cancel = %d, want 404", rr.Code)
+	}
+	if rr := reqDo(http.MethodPost, "/api/v1/organize-plans/plan_item_1/cancel", map[string]any{"operationId": "op-c1", "version": 99}); rr.Code != http.StatusConflict {
+		t.Fatalf("wrong version cancel = %d, want 409", rr.Code)
+	}
+	if rr := reqDo(http.MethodPost, "/api/v1/organize-plans/plan_item_1/cancel", map[string]any{"operationId": "op-c1", "version": 1}); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"version":2`) {
+		t.Fatalf("valid organize-plan cancel = %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := reqDo(http.MethodPost, "/api/v1/organize-plans/plan_item_1/cancel", map[string]any{"operationId": "op-c1", "version": 1}); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"version":2`) {
+		t.Fatalf("idempotent organize-plan cancel = %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 3. Non-shadow 115 folders, test, capabilities/check + drives reflection
+	if rr := reqDo(http.MethodGet, "/api/v1/drives/115/folders?cid=0", nil); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"Media"`) {
+		t.Fatalf("folders = %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := reqDo(http.MethodPost, "/api/v1/drives/d1/test", map[string]any{}); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"credentialValid":true`) {
+		t.Fatalf("drive test = %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := reqDo(http.MethodPost, "/api/v1/drives/d1/capabilities/check", map[string]any{}); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"folders":"ok"`) || !strings.Contains(rr.Body.String(), `"exists":true`) {
+		t.Fatalf("capabilities check = %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := reqDo(http.MethodGet, "/api/v1/drives", nil); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"credentialValid":true`) {
+		t.Fatalf("drives list after probe = %d %s", rr.Code, rr.Body.String())
+	}
+}

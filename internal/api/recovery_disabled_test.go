@@ -109,3 +109,38 @@ func TestLegacyFrequencyNotAppliedAsGoSchedule(t *testing.T) {
 		t.Fatal("shadow write allowed")
 	}
 }
+
+func TestDisabledRecoveryDeleteEndpoint(t *testing.T) {
+	s, d, cookie, csrf := settingsHTTP(t)
+	id := strings.Repeat("a", 64)
+	base := "/api/v1/config/disabled-recovery/external_sources"
+	raw := `{"group":"external_sources","sourceId":"old","provenance":"manual-v6-recreation","title":"旧源","enabled":false,"historicallyEnabled":true,"editVersion":2}`
+	if err := d.Core.Write(context.Background(), func(ctx context.Context, tx *sql.Tx) error {
+		_, e := tx.ExecContext(ctx, "INSERT INTO app_config VALUES(?,?,?,?)", disabledRecoverySection, id, raw, "now")
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Shadow mode blocks delete
+	if rec := configReq(s, "DELETE", base+"/"+id, "", cookie, csrf); rec.Code != 409 {
+		t.Fatalf("shadow DELETE = %d, want 409", rec.Code)
+	}
+	s.AttachOrchestrator(orchestrator.New(d, nil, nil, nil, orchestrator.Config{}))
+	if rec := configReq(s, "DELETE", base+"/"+id, "", cookie, "bad-csrf"); rec.Code != 403 {
+		t.Fatalf("bad CSRF DELETE = %d, want 403", rec.Code)
+	}
+	if rec := configReq(s, "DELETE", strings.ReplaceAll(base, "external_sources", "telegram_channels")+"/"+id, "", cookie, csrf); rec.Code != 404 {
+		t.Fatalf("wrong group DELETE = %d, want 404", rec.Code)
+	}
+	if rec := configReq(s, "DELETE", base+"/"+id+"?editVersion=1", "", cookie, csrf); rec.Code != 409 {
+		t.Fatalf("stale editVersion DELETE = %d, want 409", rec.Code)
+	}
+	if rec := configReq(s, "DELETE", base+"/"+id+"?editVersion=2", "", cookie, csrf); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"deleted":true`) {
+		t.Fatalf("valid DELETE = %d %s", rec.Code, rec.Body.String())
+	}
+	var cnt int
+	_ = d.Core.ReadDB().QueryRow("SELECT COUNT(*) FROM app_config WHERE section=? AND key=?", disabledRecoverySection, id).Scan(&cnt)
+	if cnt != 0 {
+		t.Fatalf("expected deleted row, got count=%d", cnt)
+	}
+}

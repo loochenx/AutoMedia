@@ -31,8 +31,10 @@ import (
 // DeliveryDeps wires the production write-side pipeline (115 transfer -> organize -> signed STRM -> Emby refresh).
 type DeliveryDeps struct {
 	Executor         *pipeline.Executor
+	Storage          any
 	DriveID          string
 	AccountBinding   string
+	CloudTempRoot    string
 	CloudLibraryRoot string
 	CloudRecycleRoot string
 	RedirectBaseURL  string

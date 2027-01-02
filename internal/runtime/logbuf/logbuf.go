@@ -77,7 +77,7 @@ func (b *Buffer) Add(level, category, message string) Entry {
 		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
 		Level:     lvl,
 		Category:  cat,
-		Message:   strings.TrimSpace(message),
+		Message:   Redact(strings.TrimSpace(message)),
 	}
 
 	b.mu.Lock()

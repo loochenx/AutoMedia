@@ -65,6 +65,8 @@ func (s *Server) registerV6DecisionRoutes() {
 
 	s.mux.HandleFunc("GET /api/v1/jobs/{id}/diagnostics", s.withV6Auth(s.handleV7JobDiagnostics))
 	s.mux.HandleFunc("GET /api/v1/jobs/{id}/transfer-facts", s.withV6Auth(s.handleV6TransferFacts))
+	s.mux.HandleFunc("GET /api/v1/jobs/{id}/transfer-observations", s.withV6Auth(s.handleV6TransferObservationsGet))
+	s.mux.HandleFunc("POST /api/v1/jobs/{id}/transfer-observations", s.withV6Auth(s.handleV6TransferObservationsPost))
 	// Transfer Batch Details
 	s.mux.HandleFunc("GET /api/v1/transfers", s.withV6Auth(s.handleV6TransfersList))
 	s.mux.HandleFunc("GET /api/v1/transfers/{id}", s.withV6Auth(s.handleV6TransferDetail))

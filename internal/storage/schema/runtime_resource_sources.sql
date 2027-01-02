@@ -29,3 +29,17 @@ CREATE INDEX IF NOT EXISTS idx_telegram_resource_origin_owner ON telegram_resour
 -- The global view suppresses only exact raw/projected duplicate metadata;
 -- use an indexed lookup instead of scanning the catalog for each raw row.
 CREATE INDEX IF NOT EXISTS idx_resource_provider_share ON discovered_resource(provider,share_url,work_id);
+
+-- Persisted manual episode-resolution confirmations (additive, runtime-only).
+CREATE TABLE IF NOT EXISTS resource_episode_resolution (
+    resource_id TEXT PRIMARY KEY REFERENCES discovered_resource(id) ON DELETE CASCADE,
+    statement_id TEXT NOT NULL,
+    origin_id TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    variant_id TEXT NOT NULL DEFAULT '',
+    source_tmdb_id INTEGER,
+    targets_json TEXT NOT NULL DEFAULT '[]',
+    revision INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'resolved',
+    updated_at TEXT NOT NULL
+);

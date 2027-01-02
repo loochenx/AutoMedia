@@ -54,7 +54,7 @@ func buildRuntime(s settings.Snapshot, shadowFlag, bypass, signingKeyPath string
 	r := &runtimeServices{
 		paths: paths, shadow: shadow, logs: logbuf.New(s.Int("logBufferSize")),
 		coord: pan115.NewCoordinator(350*time.Millisecond, onBreaker),
-		delivery: orchestrator.DeliveryDeps{DriveID: drive, CloudLibraryRoot: s.String("targetDir"),
+		delivery: orchestrator.DeliveryDeps{DriveID: drive, CloudTempRoot: s.String("tempDir"), CloudLibraryRoot: s.String("targetDir"),
 			CloudRecycleRoot: s.String("recycleDir"), RedirectBaseURL: s.String("redirectBaseURL"),
 			PlayBaseURL: s.String("playBaseURL"), STRMKeyPath: signingKeyPath},
 	}
@@ -98,6 +98,7 @@ func buildRuntime(s settings.Snapshot, shadowFlag, bypass, signingKeyPath string
 func (r *runtimeServices) orchestrator(store *db.DualStore, jobs *jobcenter.Center, events pipeline.EventPublisher) *orchestrator.Orchestrator {
 	o := orchestrator.New(store, jobs, r.pansou, events, orchestrator.Config{Interval: 15 * time.Minute, ShadowMode: r.shadow})
 	delivery := r.delivery
+	delivery.Storage = r.pan
 	delivery.Executor = pipeline.NewExecutor(r.pan, r.pan, r.coord, r.paths, orchestrator.NewSQLiteIntentStore(store), nil, r.emby, events)
 	o.SetDelivery(delivery)
 	o.SetLogBuffer(r.logs)

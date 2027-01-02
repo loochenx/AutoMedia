@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"automedia/internal/adapter/feedsource"
+	"automedia/internal/adapter/pan115"
 	"automedia/internal/runtime/orchestrator"
 )
 
@@ -155,18 +156,259 @@ func (s *Server) handleV6Drive115ShadowBlocked(actionName string) http.HandlerFu
 	}
 }
 
-// The current Go worker gets its 115 configuration at deployment time. Without
-// a per-account probe, empty listings and successful checks are not evidence.
+type driveProbeState struct {
+	CredentialValid *bool
+	Capabilities    map[string]string
+	CheckedAt       string
+}
+
+func (s *Server) setDriveProbe(driveID string, st driveProbeState) {
+	s.driveProbeMu.Lock()
+	defer s.driveProbeMu.Unlock()
+	if s.driveProbes == nil {
+		s.driveProbes = make(map[string]driveProbeState)
+	}
+	s.driveProbes[driveID] = st
+}
+
+func (s *Server) getDriveProbe(driveID string) (driveProbeState, bool) {
+	s.driveProbeMu.RLock()
+	defer s.driveProbeMu.RUnlock()
+	if s.driveProbes == nil {
+		return driveProbeState{}, false
+	}
+	st, ok := s.driveProbes[driveID]
+	return st, ok
+}
+
+func (s *Server) resolveBoundDrive(driveID string) (id string, name string, loginApp any, ok bool) {
+	driveID = strings.TrimSpace(driveID)
+	boundDrive := s.effectiveConfig.String("pan115DriveId")
+	if boundDrive != "" && (driveID == boundDrive || driveID == "default") {
+		if s.effectiveConfig.State("pan115LoginApp") == "stored" {
+			loginApp = s.effectiveConfig.String("pan115LoginApp")
+		}
+		return boundDrive, "115 网盘", loginApp, true
+	}
+	for _, d := range s.loadCloudDrives() {
+		did, _ := d["id"].(string)
+		if did == driveID || (driveID == "default" && d["isDefault"] == true) {
+			dname, _ := d["name"].(string)
+			return did, dname, d["loginApp"], true
+		}
+	}
+	return "", "", nil, false
+}
+
+func isDigitsOnlyCID(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) handleV6Drive115Folders(w http.ResponseWriter, r *http.Request) {
-	s.handleV6Drive115ShadowBlocked("115 目录浏览")(w, r)
+	if s.isShadowMode() {
+		s.logEvent("warning", "shadow", "影子模式已拦截 115 目录浏览")
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "影子只读模式未启用115 目录浏览"})
+		return
+	}
+	if s.panClient == nil {
+		WriteJSON(w, http.StatusNotImplemented, map[string]string{"detail": "115 目录浏览尚未在当前部署启用"})
+		return
+	}
+	cid := strings.TrimSpace(r.URL.Query().Get("cid"))
+	if cid == "" {
+		cid = "0"
+	}
+	if !isDigitsOnlyCID(cid) {
+		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "目录 ID 无效"})
+		return
+	}
+	listing, err := s.panClient.ListFolders(r.Context(), cid)
+	if err != nil {
+		switch {
+		case errors.Is(err, pan115.ErrAuthExpired):
+			WriteJSON(w, http.StatusUnauthorized, map[string]string{"detail": "115 Cookie 已失效，请更新凭证"})
+		case errors.Is(err, pan115.ErrCircuitOpen), errors.Is(err, pan115.ErrRiskControl):
+			WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "115 处于风控保护状态，请稍后重试"})
+		default:
+			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "读取 115 目录失败"})
+		}
+		return
+	}
+	driveID := s.effectiveConfig.String("pan115DriveId")
+	if driveID == "" {
+		driveID = "default"
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"driveId":     driveID,
+		"driveName":   "115 网盘",
+		"currentCid":  listing.CurrentCID,
+		"currentPath": listing.CurrentPath,
+		"crumbs":      listing.Crumbs,
+		"folders":     listing.Folders,
+	})
 }
 
 func (s *Server) handleV6DriveTest(w http.ResponseWriter, r *http.Request) {
-	s.handleV6Drive115ShadowBlocked("115 账号检查")(w, r)
+	if s.isShadowMode() {
+		s.logEvent("warning", "shadow", "影子模式已拦截 115 账号检查")
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "影子只读模式未启用115 账号检查"})
+		return
+	}
+	if s.panClient == nil {
+		WriteJSON(w, http.StatusNotImplemented, map[string]string{"detail": "115 账号检查尚未在当前部署启用"})
+		return
+	}
+	driveID, _, loginApp, ok := s.resolveBoundDrive(r.PathValue("drive_id"))
+	if !ok {
+		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "网盘账号不存在"})
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	if s.panCoord != nil && s.panCoord.State().Open {
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"ok":              false,
+			"credentialValid": nil,
+			"lastErrorCode":   "risk_control",
+			"loginApp":        loginApp,
+			"checkedAt":       now,
+		})
+		return
+	}
+	_, err := s.panClient.ListFolders(r.Context(), "0")
+	caps := map[string]string{
+		"account":        "unknown",
+		"files":          "unknown",
+		"folders":        "unknown",
+		"receiveHistory": "unknown",
+		"shareReceive":   "unknown",
+	}
+	switch {
+	case err == nil:
+		valid := true
+		caps["account"] = "ok"
+		caps["files"] = "ok"
+		caps["folders"] = "ok"
+		s.setDriveProbe(driveID, driveProbeState{CredentialValid: &valid, Capabilities: caps, CheckedAt: now})
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"ok":              true,
+			"credentialValid": true,
+			"capabilities":    caps,
+			"loginApp":        loginApp,
+			"checkedAt":       now,
+		})
+	case errors.Is(err, pan115.ErrAuthExpired):
+		valid := false
+		caps["account"] = "failed"
+		s.setDriveProbe(driveID, driveProbeState{CredentialValid: &valid, Capabilities: caps, CheckedAt: now})
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"ok":              false,
+			"credentialValid": false,
+			"lastErrorCode":   "auth_expired",
+			"capabilities":    caps,
+			"loginApp":        loginApp,
+			"checkedAt":       now,
+		})
+	case errors.Is(err, pan115.ErrCircuitOpen), errors.Is(err, pan115.ErrRiskControl):
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"ok":              false,
+			"credentialValid": nil,
+			"lastErrorCode":   "risk_control",
+			"loginApp":        loginApp,
+			"checkedAt":       now,
+		})
+	default:
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"ok":              false,
+			"credentialValid": nil,
+			"lastErrorCode":   "unavailable",
+			"loginApp":        loginApp,
+			"checkedAt":       now,
+		})
+	}
 }
 
 func (s *Server) handleV6DriveCapabilitiesCheck(w http.ResponseWriter, r *http.Request) {
-	s.handleV6Drive115ShadowBlocked("115 能力检查")(w, r)
+	if s.isShadowMode() {
+		s.logEvent("warning", "shadow", "影子模式已拦截 115 能力检查")
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "影子只读模式未启用115 能力检查"})
+		return
+	}
+	if s.panClient == nil {
+		WriteJSON(w, http.StatusNotImplemented, map[string]string{"detail": "115 能力检查尚未在当前部署启用"})
+		return
+	}
+	driveID, _, _, ok := s.resolveBoundDrive(r.PathValue("drive_id"))
+	if !ok {
+		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "网盘账号不存在"})
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	caps := map[string]string{
+		"account":        "unknown",
+		"files":          "unknown",
+		"folders":        "unknown",
+		"receiveHistory": "unknown",
+		"shareReceive":   "unknown",
+	}
+	_, err := s.panClient.ListFolders(r.Context(), "0")
+	if err != nil {
+		var credValid *bool
+		errCode := "unavailable"
+		if errors.Is(err, pan115.ErrAuthExpired) {
+			f := false
+			credValid = &f
+			caps["account"] = "failed"
+			errCode = "auth_expired"
+			s.setDriveProbe(driveID, driveProbeState{CredentialValid: credValid, Capabilities: caps, CheckedAt: now})
+		} else if errors.Is(err, pan115.ErrCircuitOpen) || errors.Is(err, pan115.ErrRiskControl) {
+			errCode = "risk_control"
+		}
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"ok":              false,
+			"credentialValid": credValid,
+			"capabilities":    caps,
+			"lastErrorCode":   errCode,
+			"checkedAt":       now,
+		})
+		return
+	}
+	valid := true
+	caps["account"] = "ok"
+	caps["files"] = "ok"
+	caps["folders"] = "ok"
+
+	roots := map[string]any{}
+	for _, item := range []struct{ key, path string }{
+		{"tempDir", s.effectiveConfig.String("tempDir")},
+		{"targetDir", s.effectiveConfig.String("targetDir")},
+		{"recycleDir", s.effectiveConfig.String("recycleDir")},
+	} {
+		if strings.TrimSpace(item.path) == "" {
+			continue
+		}
+		exists, pErr := s.panClient.ProbeDirExists(r.Context(), item.path)
+		if pErr != nil {
+			roots[item.key] = map[string]any{"path": item.path, "exists": nil, "error": "unavailable"}
+		} else {
+			roots[item.key] = map[string]any{"path": item.path, "exists": exists}
+		}
+	}
+	s.setDriveProbe(driveID, driveProbeState{CredentialValid: &valid, Capabilities: caps, CheckedAt: now})
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"credentialValid": true,
+		"capabilities":    caps,
+		"roots":           roots,
+		"checkedAt":       now,
+	})
 }
 
 // --- External Sources ---

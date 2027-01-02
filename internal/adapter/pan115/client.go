@@ -218,6 +218,143 @@ func (c *Client) getDirID(ctx context.Context, cleanPath string) (string, error)
 	return id, nil
 }
 
+// FolderEntry describes one 115 directory or breadcrumb item.
+type FolderEntry struct {
+	CID  string `json:"cid"`
+	Name string `json:"name"`
+}
+
+// FolderListing is a single-level read-only listing returned by ListFolders.
+type FolderListing struct {
+	CurrentCID  string        `json:"currentCid"`
+	CurrentPath string        `json:"currentPath"`
+	Crumbs      []FolderEntry `json:"crumbs"`
+	Folders     []FolderEntry `json:"folders"`
+}
+
+func isDigitsOnly(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// ListFolders performs a single read-only /files call returning breadcrumbs and child folders.
+func (c *Client) ListFolders(ctx context.Context, cid string) (FolderListing, error) {
+	cid = strings.TrimSpace(cid)
+	if cid == "" {
+		cid = "0"
+	}
+	if !isDigitsOnly(cid) {
+		return FolderListing{}, errors.New("invalid 115 folder cid")
+	}
+	q := url.Values{
+		"aid":      {"1"},
+		"cid":      {cid},
+		"show_dir": {"1"},
+		"limit":    {"1000"},
+		"offset":   {"0"},
+	}
+	payload, err := c.doJSON(ctx, PriorityP05Express, http.MethodGet, c.cfg.WebAPIBase+"/files?"+q.Encode(), nil, nil)
+	if err != nil {
+		return FolderListing{}, err
+	}
+	if !truthyState(payload["state"]) {
+		msg := extractMessage(payload)
+		lower := strings.ToLower(msg)
+		if strings.Contains(msg, "登录") || strings.Contains(msg, "会话") || strings.Contains(lower, "cookie") {
+			return FolderListing{}, ErrAuthExpired
+		}
+		return FolderListing{}, fmt.Errorf("list folders %s failed: %s", cid, msg)
+	}
+	listing := FolderListing{
+		CurrentCID: cid,
+		Crumbs:     make([]FolderEntry, 0),
+		Folders:    make([]FolderEntry, 0),
+	}
+	var pathParts []string
+	if pathRows, ok := payload["path"].([]any); ok {
+		for _, raw := range pathRows {
+			row, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			pcid := stringField(row, "cid", "id")
+			pname := stringField(row, "name", "n")
+			if pcid == "" && pname == "" {
+				continue
+			}
+			listing.Crumbs = append(listing.Crumbs, FolderEntry{CID: pcid, Name: pname})
+			if pcid != "0" && pname != "" {
+				pathParts = append(pathParts, pname)
+			}
+		}
+	}
+	if cid != "0" && len(pathParts) > 0 {
+		listing.CurrentPath = "/" + strings.Join(pathParts, "/")
+	}
+	if rows, ok := payload["data"].([]any); ok {
+		for _, raw := range rows {
+			row, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			fid := stringField(row, "fid", "file_id")
+			fcid := stringField(row, "cid")
+			isDir := fid == "" || stringField(row, "file_type") == "0"
+			if !isDir || fcid == "" {
+				continue
+			}
+			name := stringField(row, "n", "name")
+			if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
+				continue
+			}
+			listing.Folders = append(listing.Folders, FolderEntry{CID: fcid, Name: name})
+		}
+	}
+	return listing, nil
+}
+
+// ProbeDirExists checks whether a cloud directory exists without creating it.
+func (c *Client) ProbeDirExists(ctx context.Context, remotePath string) (bool, error) {
+	clean := path.Clean("/" + strings.TrimSpace(remotePath))
+	if clean == "/" {
+		return true, nil
+	}
+	cid, err := c.getDirID(ctx, clean)
+	if err != nil {
+		if errors.Is(err, ErrAuthExpired) || errors.Is(err, ErrRiskControl) || errors.Is(err, ErrCircuitOpen) {
+			return false, err
+		}
+		if strings.HasPrefix(err.Error(), "dir not found:") {
+			return false, nil
+		}
+		return false, err
+	}
+	return cid != "", nil
+}
+
+// LookupDirID performs a read-only lookup of a directory CID by path without creating it.
+func (c *Client) LookupDirID(ctx context.Context, remotePath string) (string, error) {
+	clean := path.Clean("/" + strings.TrimSpace(remotePath))
+	if clean == "/" {
+		return "0", nil
+	}
+	cid, err := c.getDirID(ctx, clean)
+	if err != nil {
+		if strings.HasPrefix(err.Error(), "dir not found:") {
+			return "", nil
+		}
+		return "", err
+	}
+	return cid, nil
+}
+
 func (c *Client) mkdir(ctx context.Context, parentID, name string) (string, error) {
 	form := url.Values{"pid": {parentID}, "cname": {name}}
 	payload, err := c.doJSON(ctx, PriorityP05Express, http.MethodPost, c.cfg.WebAPIBase+"/files/add", form, nil)

@@ -39,6 +39,11 @@ type Server struct {
 	clientMu                 sync.RWMutex
 	tmdbClient               *tmdb.Client
 	psClient                 *pansou.Client
+	panClient                *pan115.Client
+	driveProbeMu             sync.RWMutex
+	driveProbes              map[string]driveProbeState
+	transferObsMu            sync.Mutex
+	transferObs              map[string]transferObservationView
 	tgUserClient             *telegram.UserClient
 	tgSyncMu                 sync.Mutex
 	tgEditMu                 sync.Mutex
@@ -129,6 +134,13 @@ func (s *Server) AttachOrchestrator(orch *orchestrator.Orchestrator) {
 func (s *Server) AttachClients(tc *tmdb.Client, ps *pansou.Client) {
 	s.tmdbClient = tc
 	s.psClient = ps
+}
+
+// AttachPan115Client wires the shared 115 client used by drive probes and read-only transfer observations.
+func (s *Server) AttachPan115Client(c *pan115.Client) {
+	s.clientMu.Lock()
+	s.panClient = c
+	s.clientMu.Unlock()
 }
 
 // AttachLogBuffer wires the in-memory structured log ring buffer into API handlers.

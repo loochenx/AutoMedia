@@ -83,6 +83,8 @@ func (s *Server) registerV6UpgradeAndStorageRoutes() {
 	s.mux.HandleFunc("POST /api/v1/upgrade-runs/{key}/items/{item_id}/inspect-tracks", s.withV6Auth(s.handleV6UpgradeItemInspectTracks))
 	s.mux.HandleFunc("POST /api/v1/upgrade-runs/{key}/cancel", s.withV6Auth(s.handleV6UpgradeRunCancel))
 	s.mux.HandleFunc("POST /api/v1/upgrade-runs/{key}/confirm", s.withV6Auth(s.handleV6UpgradeRunConfirm))
+	s.mux.HandleFunc("GET /api/v1/organize-plans/{key}", s.withV6Auth(s.handleV6OrganizePlanGet))
+	s.mux.HandleFunc("POST /api/v1/organize-plans/{key}/cancel", s.withV6Auth(s.handleV6OrganizePlanCancel))
 
 	// Storage Resources & Recycle Bin
 	s.mux.HandleFunc("GET /api/v1/storage/resources", s.withV6Auth(s.handleV6StorageResources))
