@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
@@ -21,8 +21,15 @@ it("选择旧版本后核验两份文件的范围，确认一次并进入原操�
  });
  render(<MemoryRouter><QueryClientProvider client={qc()}><VersionRestoreAction item={old} disabled={false} onReceipt={receipt}/></QueryClientProvider></MemoryRouter>);
  fireEvent.click(screen.getByRole("button",{name:"核验旧版"}));
- await screen.findByText("/cloud/old.mkv");expect(calls).toHaveLength(1);
- fireEvent.click(screen.getByRole("button",{name:"确认恢复"}));
+ // The dialog is rendered before its native showModal effect runs. Wait
+ // for the accessible open dialog, not merely a text node in closed DOM.
+ const dialog=await screen.findByRole("dialog",{name:"恢复所选旧版"});
+ expect(within(dialog).getByText("/cloud/old.mkv")).toBeVisible();
+ expect(within(dialog).getByText("/cloud/cur.mp4")).toBeVisible();
+ expect(calls).toHaveLength(1);
+ const confirm=within(dialog).getByRole("button",{name:"确认恢复"});
+ expect(confirm).toBeEnabled();
+ fireEvent.click(confirm);
  await vi.waitFor(()=>expect(receipt).toHaveBeenCalledWith("old","operation"));
  expect(calls).toHaveLength(2);
 });
