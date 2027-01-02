@@ -2043,3 +2043,77 @@ func TestV6ReviewsInboxFiltersArchivedAndSupersededFailedTransfers(t *testing.T)
 		}
 	}
 }
+
+func TestAgentPlaybackStatusInReadyzAndSystemStatus(t *testing.T) {
+	ctx := context.Background()
+	ds, err := db.OpenDualStore(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close(ctx)
+
+	srv := NewServer(lifecycle.NewManager(), NewSSEHub(), pan115.NewCoordinator(time.Millisecond, nil), "", "7.4.2")
+	attachTestConfig(t, srv, ds)
+	srv.AttachStore(ds)
+	h := srv.Handler()
+
+	readReadyz := func() map[string]any {
+		t.Helper()
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("readyz status = %d, body = %s", rr.Code, rr.Body.String())
+		}
+		var out struct {
+			Components map[string]map[string]any `json:"components"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Components["agentPlayback"]
+	}
+
+	// Default: disabled
+	ap := readReadyz()
+	if ap["ready"] != true || ap["enabled"] != false || ap["lastError"] != nil {
+		t.Fatalf("default agentPlayback = %#v", ap)
+	}
+
+	// Enabled with public host
+	srv.AttachAgentPlayback(AgentPlaybackStatus{Enabled: true, Mode: "managed", PublicEnabled: true})
+	ap = readReadyz()
+	if ap["ready"] != true || ap["enabled"] != true || ap["mode"] != "managed" || ap["publicEnabled"] != true || ap["lastError"] != nil {
+		t.Fatalf("enabled readyz agentPlayback = %#v", ap)
+	}
+
+	// Authenticated /api/v1/system/status reflects the same state
+	loginBody, _ := json.Marshal(map[string]any{"username": "automedia", "password": "automedia"})
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginBody))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginRR := httptest.NewRecorder()
+	h.ServeHTTP(loginRR, loginReq)
+	if loginRR.Code != http.StatusOK {
+		t.Fatalf("login failed: %d %s", loginRR.Code, loginRR.Body.String())
+	}
+	cookies := loginRR.Result().Cookies()
+
+	stReq := httptest.NewRequest(http.MethodGet, "/api/v1/system/status", nil)
+	for _, c := range cookies {
+		stReq.AddCookie(c)
+	}
+	stRR := httptest.NewRecorder()
+	h.ServeHTTP(stRR, stReq)
+	if stRR.Code != http.StatusOK {
+		t.Fatalf("system/status = %d %s", stRR.Code, stRR.Body.String())
+	}
+	var stOut struct {
+		Components map[string]map[string]any `json:"components"`
+	}
+	if err := json.Unmarshal(stRR.Body.Bytes(), &stOut); err != nil {
+		t.Fatal(err)
+	}
+	stAP := stOut.Components["agentPlayback"]
+	if stAP["ready"] != true || stAP["enabled"] != true || stAP["mode"] != "managed" || stAP["publicEnabled"] != true || stAP["lastError"] != nil {
+		t.Fatalf("system/status agentPlayback = %#v", stAP)
+	}
+}

@@ -18,4 +18,13 @@
 5. 经独立审查并批准，才把 MODE 设为 managed，使用同一条已授权在库样本做一次真实测试。可见画面且播放时间持续前进才算验收通过，仅 8097 连通或 302 不是成功证据。遇到限流/验证码立即停，不能批量播放排查。不同 UA 独立缓存。相同文件和 UA 的 HEAD/GET 共享一次未完成的解析；不同文件未命中缓存且已有未完成解析时立即返回暂不可用，不追加并发解析。首个请求取消使该次共享结果失败，等待者取消只退出等待；取消后的迟到结果不缓存，失败后账户直链解析冷却 30 秒，系统不自动重试。所有 115 实际 HTTP 调用在同一账号协调器内串行，受配置的请求间隔与熔断保护；冷缓存播放可能等待已有网络请求完成，缓存命中无需外部 API。401、405、429、明确验证码或挑战、115 JSON API 任意重定向停止该账户调用，需人工恢复。空或不可用 UA 的两个播放重定向入口均返回错误，不进行默认 UA 解析或字节中继。
 6. 若失败，恢复旧 Compose/镜像；不回灌数据库或修改 STRM。
 
-仅实现局域网的已签名 /f/…/*.strm 文件播放。Agent 每次验证原文件令牌，只有跳到白名单 origin 的签名 /redirect 时才交回 AutoMedia，校验签名与原绑定账号后按播放器 UA 解析直链。管理 API、/emby/、其他文件、跨网播放、无 UA 字节中继不在范围内。
+仅实现已签名 /f/…/*.strm 文件播放及白名单静态媒体附件透传。Agent 每次验证原文件令牌：STRM 只有跳到白名单 origin 的签名 /redirect 时才交回 AutoMedia，校验签名与原绑定账号后按播放器 UA 解析直链；附件仅限字幕（.ass/.ssa/.srt/.vtt/.sub/.sup）与图片（.jpg/.jpeg/.png/.webp/.gif），单文件上限 64 MiB，禁止跟随重定向，不转发 Cookie/Authorization，也不访问 115。管理 API、/emby/、其他文件（含 .nfo 与非白名单后缀）、无 UA 字节中继不在范围内。
+
+## 可选公网 HTTPS 线路（飞牛 Knock）
+
+默认未配置 `AUTOMEDIA_AGENT_PUBLIC_HOST` 且仅映射 `192.168.0.4:8097:8098` 时，入口保持纯局域网隔离。如需恢复经飞牛 Knock 转发的公网 HTTPS 线路（对照 [docs/operations.md](operations.md#agent-外网访问)），需在确认公网暴露风险与 Knock 转发目标（`http://172.17.0.1:8097/`）后，在 AutoMedia 服务中同时配置：
+
+- 端口映射新增桥侧地址：`172.17.0.1:8097:8098`（不绑定 `0.0.0.0` 或 `127.0.0.1`）。
+- 环境变量新增：`AUTOMEDIA_AGENT_PUBLIC_HOST=drivemby.fn.250410.xyz`（仅填写主机名，可选 `:443`，不带协议与路径）。
+
+启用后，`/readyz` 与 `/api/v1/system/status` 中的 `components.agentPlayback` 会如实反映 `enabled`、`mode` 和 `publicEnabled`。未配置 `AUTOMEDIA_AGENT_PUBLIC_HOST` 时，公网 Host 请求继续返回 `421`。

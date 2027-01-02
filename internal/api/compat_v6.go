@@ -223,6 +223,16 @@ func (s *Server) v6Components(ctx context.Context) (map[string]any, bool) {
 		}
 	}
 	running := !s.lifecycle.IsDraining()
+	agentPlayback := map[string]any{"ready": true, "enabled": false, "lastError": nil}
+	if s.agentPlayback.Enabled {
+		agentPlayback = map[string]any{
+			"ready":         running,
+			"enabled":       true,
+			"mode":          s.agentPlayback.Mode,
+			"publicEnabled": s.agentPlayback.PublicEnabled,
+			"lastError":     nil,
+		}
+	}
 	return map[string]any{
 		"database": map[string]any{"ready": dbReady, "lastError": dbErr},
 		"pipeline": map[string]any{"ready": running, "disabled": false, "lastError": nil},
@@ -236,7 +246,7 @@ func (s *Server) v6Components(ctx context.Context) (map[string]any, bool) {
 		},
 		"scheduler":     map[string]any{"ready": running, "disabled": false, "lastError": nil},
 		"redirect":      map[string]any{"ready": true, "lastError": nil},
-		"agentPlayback": map[string]any{"ready": true, "enabled": false, "lastError": nil},
+		"agentPlayback": agentPlayback,
 	}, dbReady && running
 }
 

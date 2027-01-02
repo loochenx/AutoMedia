@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -137,12 +138,14 @@ func main() {
 	if mode := os.Getenv("AUTOMEDIA_REX_LAN_PLAYBACK_MODE"); mode != "" {
 		var h http.Handler
 		var e error
+		lanAuthority := os.Getenv("AUTOMEDIA_AGENT_LAN_AUTHORITY")
+		publicHost := strings.TrimSpace(os.Getenv("AUTOMEDIA_AGENT_PUBLIC_HOST"))
 		record := func(reason string) { logs.Info("playback", reason) }
 		switch mode {
 		case "observe":
-			h, e = proxy.NewAgentIngressObserver(os.Getenv("AUTOMEDIA_AGENT_LAN_AUTHORITY"), record)
+			h, e = proxy.NewAgentIngressObserverWithHosts(lanAuthority, publicHost, record)
 		case "managed":
-			h, e = proxy.NewAgentFiles(os.Getenv("AUTOMEDIA_AGENT_UPSTREAM_URL"), os.Getenv("AUTOMEDIA_AGENT_LAN_AUTHORITY"), os.Getenv("AUTOMEDIA_AGENT_MANAGED_REDIRECT_ORIGINS"), effective.String("pan115DriveId"), playbackProxy, record)
+			h, e = proxy.NewAgentFilesWithHosts(os.Getenv("AUTOMEDIA_AGENT_UPSTREAM_URL"), lanAuthority, publicHost, os.Getenv("AUTOMEDIA_AGENT_MANAGED_REDIRECT_ORIGINS"), effective.String("pan115DriveId"), playbackProxy, record)
 		default:
 			e = errors.New("invalid Agent playback mode")
 		}
@@ -155,6 +158,11 @@ func main() {
 			slog.Error("Agent playback port unavailable")
 			os.Exit(1)
 		}
+		apiServer.AttachAgentPlayback(api.AgentPlaybackStatus{
+			Enabled:       true,
+			Mode:          mode,
+			PublicEnabled: publicHost != "",
+		})
 		agentSrv = &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 		lm.Register("agent_files_http", agentSrv.Shutdown)
 	}

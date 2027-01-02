@@ -48,8 +48,17 @@ type Server struct {
 	playerProjectionCancel   context.CancelFunc
 	v6                       *v6CompatState
 	assetGrant               assetGrantRuntime
+	agentPlayback            AgentPlaybackStatus
 	webDistDir               string
 	version                  string
+}
+
+// AgentPlaybackStatus captures the listener configuration for readiness and
+// system status reporting.
+type AgentPlaybackStatus struct {
+	Enabled       bool
+	Mode          string
+	PublicEnabled bool
 }
 
 // Public health is intentionally limited to process state. Provider details
@@ -125,6 +134,11 @@ func (s *Server) AttachClients(tc *tmdb.Client, ps *pansou.Client) {
 // AttachLogBuffer wires the in-memory structured log ring buffer into API handlers.
 func (s *Server) AttachLogBuffer(b *logbuf.Buffer) {
 	s.logs = b
+}
+
+// AttachAgentPlayback records whether the native Agent playback listener is enabled.
+func (s *Server) AttachAgentPlayback(status AgentPlaybackStatus) {
+	s.agentPlayback = status
 }
 
 func (s *Server) routes() {
