@@ -133,7 +133,7 @@ func TestActualReceiveDeniedAfterReadOrBeforeSend(t *testing.T) {
 						close(entered)
 						<-release
 					}
-					_, _ = w.Write([]byte(`{"state":true,"data":{"list":[{"fid":"fixture","n":"EP01.mkv"}]}}`))
+					_, _ = w.Write([]byte(`{"state":true,"data":{"list":[{"fid":"10001","n":"EP01.mkv"}]}}`))
 					return
 				}
 				if r.URL.Path == "/share/receive" {
