@@ -30,7 +30,7 @@ var version = "dev"
 var updateRoot = hotupdate.Root
 
 func main() {
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logger := slog.New(logbuf.NewTeeHandler(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}), nil))
 	slog.SetDefault(logger)
 
 	var updates *hotupdate.Manager
@@ -198,55 +198,66 @@ func main() {
 			}
 		}
 	}
-	if mode == "--candidate" && hotupdate.AwaitCommit() != nil {
-		os.Exit(1)
+	recoverInterrupted := func() error {
+		if services.shadow {
+			return nil
+		}
+		return orch.RecoverInterrupted(context.Background())
 	}
-	if err := orch.RecoverInterrupted(context.Background()); err != nil {
-		slog.Error("cannot reconcile interrupted transfers", "error", err)
+	var recoveryErr error
+	if mode == "--candidate" {
+		recoveryErr = hotupdate.AwaitCommitAndRecover(recoverInterrupted)
+	} else {
+		recoveryErr = recoverInterrupted()
+	}
+	if recoveryErr != nil {
+		slog.Error("cannot reconcile interrupted transfers", "error", recoveryErr)
 		os.Exit(1)
 	}
 	apiServer.AttachOrchestrator(orch)
 	orch.Start()
 
-	maintCtx, maintCancel := context.WithCancel(context.Background())
-	maintDone := make(chan struct{})
-	go func() {
-		defer close(maintDone)
-		timer := time.NewTimer(5 * time.Minute)
-		defer timer.Stop()
-		for {
-			select {
-			case <-maintCtx.Done():
-				return
-			case <-timer.C:
-				runCtx, cancel := context.WithTimeout(maintCtx, 5*time.Minute)
-				report, mErr := dualStore.RunMaintenance(runCtx, filepath.Join(dataDir, "backups"), time.Now(), 7, effective.Int("jobRetentionDays"), effective.Int("taskEventRetentionDays"))
-				if mErr != nil {
-					slog.Warn("database maintenance finished with errors", "error", mErr)
-				} else {
-					slog.Info("database maintenance completed", "backup", report.BackupPath, "pruned_jobs", report.Prune.PrunedJobs, "expired_sessions", report.Prune.ExpiredSessions)
-				}
-				if !services.shadow {
-					if removed, cErr := orch.CleanOrphanTempDirs(runCtx, 24*time.Hour); cErr != nil {
-						slog.Warn("orphan temp dir cleanup failed", "error", cErr)
-					} else if removed > 0 {
-						slog.Info("orphan temp dirs cleaned", "count", removed)
+	if !services.shadow {
+		maintCtx, maintCancel := context.WithCancel(context.Background())
+		maintDone := make(chan struct{})
+		go func() {
+			defer close(maintDone)
+			timer := time.NewTimer(5 * time.Minute)
+			defer timer.Stop()
+			for {
+				select {
+				case <-maintCtx.Done():
+					return
+				case <-timer.C:
+					runCtx, cancel := context.WithTimeout(maintCtx, 5*time.Minute)
+					report, mErr := dualStore.RunMaintenance(runCtx, filepath.Join(dataDir, "backups"), time.Now(), 7, 0, 0)
+					if mErr != nil {
+						slog.Warn("database maintenance finished with errors", "error", mErr)
+					} else {
+						slog.Info("database maintenance completed", "backup", report.BackupPath, "pruned_jobs", report.Prune.PrunedJobs, "expired_sessions", report.Prune.ExpiredSessions)
 					}
+					if !services.shadow {
+						if removed, cErr := orch.CleanOrphanTempDirs(runCtx, 24*time.Hour); cErr != nil {
+							slog.Warn("orphan temp dir cleanup failed", "error", cErr)
+						} else if removed > 0 {
+							slog.Info("orphan temp dirs cleaned", "count", removed)
+						}
+					}
+					cancel()
+					timer.Reset(24 * time.Hour)
 				}
-				cancel()
-				timer.Reset(24 * time.Hour)
 			}
-		}
-	}()
-	lm.Register("maintenance", func(ctx context.Context) error {
-		maintCancel()
-		select {
-		case <-maintDone:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	})
+		}()
+		lm.Register("maintenance", func(ctx context.Context) error {
+			maintCancel()
+			select {
+			case <-maintDone:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}
 	httpSrv := &http.Server{
 		Addr:              addr,
 		Handler:           apiServer.Handler(),
@@ -312,9 +323,7 @@ func main() {
 	case <-swap:
 		// Never force-cancel an in-flight external write to install an update.
 		slog.Info("draining before compatible application update")
-		drainCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-		if err := lm.Drain(drainCtx); err != nil {
+		if err := lm.Drain(context.Background()); err != nil {
 			updates.RecordFailure()
 			slog.Error("update drain failed", "error", err)
 			os.Exit(1)

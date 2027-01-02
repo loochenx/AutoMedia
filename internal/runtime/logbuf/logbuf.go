@@ -76,7 +76,7 @@ func (b *Buffer) Add(level, category, message string) Entry {
 		EventID:   fmt.Sprintf("evt_%06d", seq),
 		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
 		Level:     lvl,
-		Category:  cat,
+		Category:  Redact(cat),
 		Message:   Redact(strings.TrimSpace(message)),
 	}
 

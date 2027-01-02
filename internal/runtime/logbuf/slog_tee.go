@@ -2,6 +2,7 @@ package logbuf
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -31,7 +32,7 @@ func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {
 	if h.primary != nil && h.primary.Enabled(ctx, r.Level) {
 		redacted := slog.NewRecord(r.Time, r.Level, Redact(r.Message), r.PC)
 		r.Attrs(func(a slog.Attr) bool {
-			redacted.AddAttrs(redactAttr(a))
+			redacted.AddAttrs(redactWithGroups(h.groups, a))
 			return true
 		})
 		err = h.primary.Handle(ctx, redacted)
@@ -44,7 +45,7 @@ func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {
 		case r.Level >= slog.LevelWarn:
 			level = "WARNING"
 		}
-		parts := []string{r.Message}
+		parts := []string{Redact(r.Message)}
 		prefix := ""
 		if len(h.groups) > 0 {
 			prefix = strings.Join(h.groups, ".") + "."
@@ -64,7 +65,7 @@ func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {
 func (h *teeHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	redacted := make([]slog.Attr, len(attrs))
 	for i, a := range attrs {
-		redacted[i] = redactAttr(a)
+		redacted[i] = redactWithGroups(h.groups, a)
 	}
 	var p slog.Handler
 	if h.primary != nil {
@@ -75,6 +76,10 @@ func (h *teeHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 }
 
 func (h *teeHandler) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return h
+	}
+	// Sensitive parent groups mask every descendant, including WithAttrs.
 	var p slog.Handler
 	if h.primary != nil {
 		p = h.primary.WithGroup(name)
@@ -93,26 +98,74 @@ func isSensitiveKey(k string) bool {
 	return false
 }
 
+func redactWithGroups(groups []string, a slog.Attr) slog.Attr {
+	for _, g := range groups {
+		if isSensitiveKey(g) {
+			return slog.String(a.Key, "***")
+		}
+	}
+	return redactAttr(a)
+}
+
 func redactAttr(a slog.Attr) slog.Attr {
 	if isSensitiveKey(a.Key) {
 		return slog.String(a.Key, "***")
 	}
 	val := a.Value.Resolve()
-	if val.Kind() == slog.KindString {
+	switch val.Kind() {
+	case slog.KindString:
 		return slog.String(a.Key, Redact(val.String()))
-	}
-	if val.Kind() == slog.KindAny {
+	case slog.KindGroup:
+		children := val.Group()
+		safe := make([]slog.Attr, 0, len(children))
+		for _, child := range children {
+			safe = append(safe, redactAttr(child))
+		}
+		return slog.Attr{Key: a.Key, Value: slog.GroupValue(safe...)}
+	case slog.KindAny:
+		// Structured arbitrary objects may hide sensitive nested keys, and
+		// Stringer/TextMarshaler implementations can bypass key redaction.
+		// Encode JSON, recursively scrub it, or fail closed on unsupported
+		// structures rather than logging an uninspectable representation.
 		if err, ok := val.Any().(error); ok && err != nil {
 			return slog.String(a.Key, Redact(err.Error()))
 		}
+		b, err := json.Marshal(val.Any())
+		if err != nil {
+			return slog.String(a.Key, "[redacted structured value]")
+		}
+		var v any
+		if json.Unmarshal(b, &v) != nil {
+			return slog.String(a.Key, "[redacted structured value]")
+		}
+		return slog.Any(a.Key, redactJSON(v))
+	default:
+		return slog.Attr{Key: a.Key, Value: val}
 	}
-	return a
 }
-
+func redactJSON(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, value := range x {
+			if isSensitiveKey(k) {
+				x[k] = "***"
+			} else {
+				x[k] = redactJSON(value)
+			}
+		}
+	case []any:
+		for i, value := range x {
+			x[i] = redactJSON(value)
+		}
+	case string:
+		return Redact(x)
+	}
+	return v
+}
 func formatAttr(prefix string, a slog.Attr) string {
-	if isSensitiveKey(a.Key) {
+	if isSensitiveKey(prefix) {
 		return fmt.Sprintf("%s%s=***", prefix, a.Key)
 	}
-	val := a.Value.Resolve()
-	return fmt.Sprintf("%s%s=%s", prefix, a.Key, Redact(fmt.Sprint(val.Any())))
+	a = redactAttr(a)
+	return fmt.Sprintf("%s%s=%s", prefix, a.Key, Redact(fmt.Sprint(a.Value.Any())))
 }

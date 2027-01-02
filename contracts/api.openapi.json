@@ -3789,7 +3789,7 @@
             "items": {
               "type": "integer"
             },
-            "maxItems": 1000,
+            "maxItems": 1,
             "minItems": 1,
             "title": "Episodes",
             "type": "array"
@@ -3803,9 +3803,10 @@
             "items": {
               "$ref": "#/components/schemas/EpisodeConfirmationTarget"
             },
-            "maxItems": 1000,
+            "maxItems": 1,
             "title": "Expectedtargets",
-            "type": "array"
+            "type": "array",
+            "minItems": 1
           },
           "mode": {
             "default": "auto",
@@ -3816,7 +3817,8 @@
               "seasonal"
             ],
             "title": "Mode",
-            "type": "string"
+            "type": "string",
+            "description": "Only auto is currently executable in v7."
           },
           "originId": {
             "maxLength": 128,
@@ -3837,8 +3839,8 @@
             "title": "Sourcetmdbid"
           },
           "statementId": {
-            "maxLength": 36,
-            "minLength": 36,
+            "maxLength": 256,
+            "minLength": 1,
             "title": "Statementid",
             "type": "string"
           },
@@ -3859,10 +3861,13 @@
           "originId",
           "statementId",
           "episodes",
-          "expectedRevision"
+          "expectedRevision",
+          "expectedTargets",
+          "mode"
         ],
         "title": "EpisodeResolutionCommand",
-        "type": "object"
+        "type": "object",
+        "description": "v7 confirms exactly one server-derived canonical coordinate from verified catalog evidence; alternative numbering modes remain reserved and return conflict or bad request until verified."
       },
       "EpisodeResolutionPage": {
         "additionalProperties": false,
@@ -23675,6 +23680,27 @@
             ]
           }
         }
+      },
+      "OrganizeCancelCommand": {
+        "type": "object",
+        "properties": {
+          "operationId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "runId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId",
+          "version"
+        ]
       }
     }
   },
@@ -25152,6 +25178,87 @@
             "description": "OK"
           }
         }
+      },
+      "delete": {
+        "operationId": "deleteDisabledRecovery",
+        "summary": "Delete one disabled historical configuration",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "deleted": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "group": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "deleted",
+                    "id",
+                    "group"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Unavailable"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group",
+            "required": true,
+            "schema": {
+              "enum": [
+                "telegram_channels",
+                "external_sources",
+                "operation_schedule",
+                "inventory_schedule"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "editVersion",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ]
       }
     },
     "/api/v1/dashboard": {
@@ -27989,16 +28096,58 @@
               "title": "Key",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "runId",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
+            "description": "OK",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "runId": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "integer"
+                    },
+                    "item": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "additionalProperties": true
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "runId",
+                    "state",
+                    "version",
+                    "item"
+                  ]
+                }
               }
-            },
-            "description": "Successful Response"
+            }
           },
           "422": {
             "content": {
@@ -28009,6 +28158,12 @@
               }
             },
             "description": "Validation Error"
+          },
+          "409": {
+            "description": "Multiple plans share this item ID; specify runId"
+          },
+          "404": {
+            "description": "Plan not found"
           }
         },
         "summary": "Detail"
@@ -28029,23 +28184,37 @@
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Command"
+                "$ref": "#/components/schemas/OrganizeCancelCommand"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
+            "description": "OK",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "version"
+                  ]
+                }
               }
-            },
-            "description": "Successful Response"
+            }
           },
           "422": {
             "content": {
@@ -28056,6 +28225,12 @@
               }
             },
             "description": "Validation Error"
+          },
+          "409": {
+            "description": "State, owner scope, or expected version changed"
+          },
+          "404": {
+            "description": "Plan not found"
           }
         },
         "summary": "Cancel Unused Plan"
@@ -29202,9 +29377,13 @@
               }
             },
             "description": "Validation Error"
+          },
+          "409": {
+            "description": "Source, revision, target, or mode no longer valid"
           }
         },
-        "summary": "Read"
+        "summary": "Read",
+        "description": "Only evidence-backed canonical coordinates are returned as confirmable; unsupported preview modes fail closed."
       },
       "put": {
         "operationId": "confirm_api_v1_resources__resource_id__episode_resolution_put",
@@ -29249,6 +29428,12 @@
               }
             },
             "description": "Validation Error"
+          },
+          "409": {
+            "description": "Source, revision, target, or mode no longer valid"
+          },
+          "400": {
+            "description": "Malformed or unsupported declaration"
           }
         },
         "summary": "Confirm"
@@ -35636,23 +35821,37 @@
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Command"
+                "$ref": "#/components/schemas/OrganizeCancelCommand"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
+            "description": "OK",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "version"
+                  ]
+                }
               }
-            },
-            "description": "Successful Response"
+            }
           },
           "422": {
             "content": {
@@ -35663,6 +35862,12 @@
               }
             },
             "description": "Validation Error"
+          },
+          "409": {
+            "description": "State, owner scope, or expected version changed"
+          },
+          "404": {
+            "description": "Plan not found"
           }
         },
         "summary": "Cancel"
@@ -37188,6 +37393,671 @@
                 "$ref": "#/components/schemas/VersionRestoreActionPreviewRequest"
               }
             }
+          }
+        }
+      }
+    },
+    "/api/v1/subscriptions/airing/reset": {
+      "post": {
+        "operationId": "resetAiringProtection",
+        "summary": "Reset airing protection",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "resetRows": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "resetRows"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/external-sources/protection/reset": {
+      "post": {
+        "operationId": "resetSourceProtection",
+        "summary": "Reset external source protection",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/tasks/{taskId}/release-unknown-remote": {
+      "post": {
+        "operationId": "releaseUnknownRemote",
+        "summary": "Confirm release of one unknown remote task",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "failureCode": {
+                      "type": "string"
+                    },
+                    "releasedTransfers": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "status",
+                    "failureCode",
+                    "releasedTransfers"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "confirm": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "confirm",
+                  "reason"
+                ]
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "taskId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v7/health": {
+      "get": {
+        "operationId": "v7Health",
+        "summary": "Runtime health",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "version"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v7/diagnostics/dry-run": {
+      "post": {
+        "operationId": "v7DryRun",
+        "summary": "Deterministic dry-run (no changes)",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "actions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "raw_filename": {
+                            "type": "string"
+                          },
+                          "matched": {
+                            "type": "boolean"
+                          },
+                          "canonical_episode_id": {
+                            "type": "string"
+                          },
+                          "will_move": {
+                            "type": "boolean"
+                          },
+                          "reason": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "required": [
+                    "actions"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "work": {
+                    "type": "object",
+                    "properties": {
+                      "work_id": {
+                        "type": "string"
+                      },
+                      "year": {
+                        "type": "integer"
+                      },
+                      "media_type": {
+                        "type": "string"
+                      },
+                      "primary_tmdb_id": {
+                        "type": "integer"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "original_title": {
+                        "type": "string"
+                      },
+                      "anchors": {
+                        "type": "array",
+                        "items": {
+                          "type": "object"
+                        }
+                      },
+                      "siblings": {
+                        "type": "array",
+                        "items": {
+                          "type": "object"
+                        }
+                      },
+                      "segments": {
+                        "type": "array",
+                        "items": {
+                          "type": "object"
+                        }
+                      },
+                      "redirects": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "required": [
+                      "work_id",
+                      "title",
+                      "primary_tmdb_id"
+                    ]
+                  },
+                  "source_origin": {
+                    "type": "string"
+                  },
+                  "filenames": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "wanted_episodes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "work",
+                  "source_origin",
+                  "filenames",
+                  "wanted_episodes"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v7/diagnostics/export": {
+      "post": {
+        "operationId": "v7DiagnosticExport",
+        "summary": "Export deterministic diagnostic bundle",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "exported_at": {
+                      "type": "string"
+                    },
+                    "work": {
+                      "type": "object",
+                      "properties": {
+                        "work_id": {
+                          "type": "string"
+                        },
+                        "year": {
+                          "type": "integer"
+                        },
+                        "media_type": {
+                          "type": "string"
+                        },
+                        "primary_tmdb_id": {
+                          "type": "integer"
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "original_title": {
+                          "type": "string"
+                        },
+                        "anchors": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          }
+                        },
+                        "siblings": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          }
+                        },
+                        "segments": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          }
+                        },
+                        "redirects": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "work_id",
+                        "title",
+                        "primary_tmdb_id"
+                      ]
+                    },
+                    "inputs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "source_origin": {
+                            "type": "string"
+                          },
+                          "raw_text": {
+                            "type": "string"
+                          },
+                          "source_tmdb_id": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "source_origin",
+                          "raw_text"
+                        ]
+                      }
+                    },
+                    "results": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  },
+                  "required": [
+                    "exported_at",
+                    "work",
+                    "inputs",
+                    "results"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "work": {
+                    "type": "object",
+                    "properties": {
+                      "work_id": {
+                        "type": "string"
+                      },
+                      "year": {
+                        "type": "integer"
+                      },
+                      "media_type": {
+                        "type": "string"
+                      },
+                      "primary_tmdb_id": {
+                        "type": "integer"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "original_title": {
+                        "type": "string"
+                      },
+                      "anchors": {
+                        "type": "array",
+                        "items": {
+                          "type": "object"
+                        }
+                      },
+                      "siblings": {
+                        "type": "array",
+                        "items": {
+                          "type": "object"
+                        }
+                      },
+                      "segments": {
+                        "type": "array",
+                        "items": {
+                          "type": "object"
+                        }
+                      },
+                      "redirects": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "required": [
+                      "work_id",
+                      "title",
+                      "primary_tmdb_id"
+                    ]
+                  },
+                  "inputs": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "source_origin": {
+                          "type": "string"
+                        },
+                        "raw_text": {
+                          "type": "string"
+                        },
+                        "source_tmdb_id": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "source_origin",
+                        "raw_text"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "work",
+                  "inputs"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v7/pan115/circuit": {
+      "get": {
+        "operationId": "v7CircuitState",
+        "summary": "Circuit state",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "open": {
+                      "type": "boolean"
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "tripped_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  },
+                  "required": [
+                    "open",
+                    "reason"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v7/pan115/circuit/reset": {
+      "post": {
+        "operationId": "v7CircuitReset",
+        "summary": "Reset circuit",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "open": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "open"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v7/events": {
+      "get": {
+        "operationId": "v7Events",
+        "summary": "Console event stream",
+        "responses": {
+          "200": {
+            "description": "Server-sent events",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
           }
         }
       }

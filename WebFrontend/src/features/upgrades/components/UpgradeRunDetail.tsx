@@ -231,7 +231,7 @@ export function UpgradeRunDetail({
                     title: "取消尚未执行的换版",
                     message: "保留原版和候选文件。已经开始的操作不能取消。",
                     confirmLabel: "取消换版",
-                    onConfirm: () => onSend("organize-plans/" + i.id + "/cancel", upgradeCommand(i.cancellablePlanVersion || 0)),
+                    onConfirm: () => onSend("organize-plans/" + i.id + "/cancel", { ...upgradeCommand(i.cancellablePlanVersion || 0), runId: result.id }),
                   });
                 }}
               >

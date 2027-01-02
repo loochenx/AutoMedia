@@ -22,22 +22,23 @@ type persistedUpgradeRule struct {
 }
 
 type persistedUpgradeRun struct {
-	ID            string           `json:"id"`
-	Version       int              `json:"version"`
-	RuleID        string           `json:"ruleId"`
-	Title         string           `json:"title"`
-	TMDBID        int              `json:"tmdbId"`
-	Season        *int             `json:"season"`
-	State         string           `json:"state"`
-	Policy        map[string]any   `json:"policy"`
-	Items         []map[string]any `json:"items"`
-	Delivered     int              `json:"delivered"`
-	Skipped       int              `json:"skipped"`
-	Review        int              `json:"review"`
-	Uncertain     int              `json:"uncertain"`
-	WritesEnabled bool             `json:"writesEnabled"`
-	CreatedAt     string           `json:"createdAt"`
-	UpdatedAt     string           `json:"updatedAt"`
+	ID            string                           `json:"id"`
+	Version       int                              `json:"version"`
+	RuleID        string                           `json:"ruleId"`
+	Title         string                           `json:"title"`
+	TMDBID        int                              `json:"tmdbId"`
+	Season        *int                             `json:"season"`
+	State         string                           `json:"state"`
+	Policy        map[string]any                   `json:"policy"`
+	Items         []map[string]any                 `json:"items"`
+	Delivered     int                              `json:"delivered"`
+	Skipped       int                              `json:"skipped"`
+	Review        int                              `json:"review"`
+	Uncertain     int                              `json:"uncertain"`
+	WritesEnabled bool                             `json:"writesEnabled"`
+	CancelOps     map[string]organizeCancelReceipt `json:"cancelOps,omitempty"`
+	CreatedAt     string                           `json:"createdAt"`
+	UpdatedAt     string                           `json:"updatedAt"`
 }
 
 type persistedRecycleMeta struct {

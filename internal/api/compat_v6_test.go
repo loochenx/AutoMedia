@@ -492,7 +492,7 @@ func TestV6CompatDiscoveryAndPansouPrewarm(t *testing.T) {
 	req.AddCookie(cookie)
 	rr = httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
-	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"status":"resolved"`) || !strings.Contains(rr.Body.String(), `"declaredEpisode":1`) {
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"status":"ambiguous"`) || !strings.Contains(rr.Body.String(), `"declaredEpisode":1`) {
 		t.Fatalf("resource episode-resolution = %d, body = %s", rr.Code, rr.Body.String())
 	}
 
@@ -2225,6 +2225,13 @@ func TestV6EpisodeResolutionPutOrganizeCancelAndLiveDriveProbes(t *testing.T) {
 			INSERT INTO app_config(section, key, value_json, updated_at) VALUES
 				('cloud_drive', 'v6_imported', '[{"id":"d1","name":"主力115","kind":"pan115","isDefault":true}]', ?);
 		`, now)
+		if e != nil {
+			return e
+		}
+		if _, e = tx.ExecContext(c, `INSERT INTO media_work(id,media_type,primary_tmdb_id,title,updated_at) VALUES('tv:500','tv',500,'剧集A',?)`, now); e != nil {
+			return e
+		}
+		_, e = tx.ExecContext(c, `INSERT INTO media_episode(id,work_id,season_number,episode_number) VALUES('tv:500:S01E01','tv:500',1,1),('tv:500:S02E01','tv:500',2,1)`)
 		return e
 	}); err != nil {
 		t.Fatal(err)
@@ -2241,7 +2248,7 @@ func TestV6EpisodeResolutionPutOrganizeCancelAndLiveDriveProbes(t *testing.T) {
 	})
 	if err := ds.Runtime.Write(ctx, func(c context.Context, tx *sql.Tx) error {
 		if _, e := tx.ExecContext(c, `INSERT INTO discovered_resource(id, work_id, work_title, title, share_url, matched, blocked, resolve_reason, coverage_label, link_state, created_at, updated_at)
-			VALUES('res_ep1', 'tv:500', '剧集A', '剧集A S01E01', 'code115://s1', 0, 0, 'ambiguous', 'S01E01', 'unchecked', ?, ?)`, now, now); e != nil {
+			VALUES('res_ep1', 'tv:500', '剧集A', '剧集A S01E01', 'code115://s1', 1, 0, 'direct_or_anchor_match', 'S01E01', 'unchecked', ?, ?)`, now, now); e != nil {
 			return e
 		}
 		_, e := tx.ExecContext(c, `INSERT INTO job_run(id, job_kind, lane, status, payload_json, created_at, updated_at)
@@ -2302,29 +2309,56 @@ func TestV6EpisodeResolutionPutOrganizeCancelAndLiveDriveProbes(t *testing.T) {
 	}
 
 	// 1. PUT episode-resolution + GET persistence + preview
+	var firstView struct {
+		Items []struct {
+			StatementID string `json:"statementId"`
+		} `json:"items"`
+	}
+	if rr := reqDo(http.MethodGet, "/api/v1/resources/res_ep1/episode-resolution", nil); rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &firstView) != nil || len(firstView.Items) != 1 {
+		t.Fatalf("GET declaration %d %s", rr.Code, rr.Body.String())
+	}
 	putBody := map[string]any{
-		"statementId":      "stmt_res_ep1",
+		"statementId":      firstView.Items[0].StatementID,
 		"originId":         "origin_res_ep1",
 		"episodes":         []int{1},
 		"expectedRevision": 1,
-		"mode":             "seasonal",
+		"mode":             "auto",
 		"expectedTargets": []map[string]any{
-			{"declaredEpisode": 1, "episodeId": "tv:500:S02E01", "output": map[string]any{"tmdbId": 500, "season": 2, "episode": 1}},
+			{"declaredEpisode": 1, "episodeId": "tv:500:S01E01", "output": map[string]any{"tmdbId": 500, "season": 1, "episode": 1}},
 		},
 	}
+	// Authored output/episode/statement fields cannot create a new mapping.
+	for field, bad := range map[string]any{"originId": "forged", "episodes": []int{2}, "mode": "seasonal", "expectedTargets": []any{}, "expectedRevision": 99} {
+		prev := putBody[field]
+		putBody[field] = bad
+		if rr := reqDo(http.MethodPut, "/api/v1/resources/res_ep1/episode-resolution", putBody); rr.Code != 400 && rr.Code != 409 {
+			t.Fatalf("forged %s accepted: %d %s", field, rr.Code, rr.Body.String())
+		}
+		putBody[field] = prev
+	}
+	oldTargets := putBody["expectedTargets"]
+	putBody["expectedTargets"] = []map[string]any{{"declaredEpisode": 1, "episodeId": "tv:500:S02E01", "output": map[string]any{"tmdbId": 500, "season": 2, "episode": 1}}}
+	if rr := reqDo(http.MethodPut, "/api/v1/resources/res_ep1/episode-resolution", putBody); rr.Code != 409 {
+		t.Fatalf("forged canonical target = %d %s", rr.Code, rr.Body.String())
+	}
+	putBody["expectedTargets"] = oldTargets
 	if rr := reqDo(http.MethodPut, "/api/v1/resources/res_ep1/episode-resolution", putBody); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"revision":2`) {
 		t.Fatalf("PUT episode-resolution = %d %s", rr.Code, rr.Body.String())
 	}
 	if rr := reqDo(http.MethodPut, "/api/v1/resources/res_ep1/episode-resolution", putBody); rr.Code != http.StatusConflict {
 		t.Fatalf("stale PUT episode-resolution = %d, want 409", rr.Code)
 	}
-	if rr := reqDo(http.MethodGet, "/api/v1/resources/res_ep1/episode-resolution", nil); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"mode":"seasonal"`) || !strings.Contains(rr.Body.String(), `"revision":2`) {
+	if rr := reqDo(http.MethodGet, "/api/v1/resources/res_ep1/episode-resolution", nil); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"mode":"auto"`) || !strings.Contains(rr.Body.String(), `"revision":2`) {
 		t.Fatalf("GET saved episode-resolution = %d %s", rr.Code, rr.Body.String())
 	}
-	if rr := reqDo(http.MethodGet, "/api/v1/resources/res_ep1/episode-resolution?previewMode=continuous", nil); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"mode":"continuous"`) || !strings.Contains(rr.Body.String(), `"preview":true`) {
+	if rr := reqDo(http.MethodGet, "/api/v1/resources/res_ep1/episode-resolution?previewMode=continuous", nil); rr.Code != http.StatusConflict {
 		t.Fatalf("GET preview episode-resolution = %d %s", rr.Code, rr.Body.String())
 	}
 
+	var coverage, reason string
+	if e := ds.Runtime.ReadDB().QueryRow(`SELECT coverage_label,resolve_reason FROM discovered_resource WHERE id='res_ep1'`).Scan(&coverage, &reason); e != nil || coverage != "S01E01" || reason != "direct_or_anchor_match" {
+		t.Fatalf("catalog evidence changed: %s %s %v", coverage, reason, e)
+	}
 	// 2. GET & POST organize-plans/{key}/cancel (+ idempotency)
 	if rr := reqDo(http.MethodGet, "/api/v1/organize-plans/plan_item_1", nil); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"runId":"upg_1"`) {
 		t.Fatalf("GET organize-plan = %d %s", rr.Code, rr.Body.String())
@@ -2393,6 +2427,11 @@ func TestBatch3SubscriptionAutoReconcileDashboardReadyzAndStrmSync(t *testing.T)
 			('a_miss', 'tv:800', 'tv:800:S01E02', 'r2', '/Media/miss.mkv', ?, '{"pickcode":"pc2"}', 'active', ?, ?),
 			('a_out', 'tv:800', 'tv:800:S01E03', 'r3', '/Media/out.mkv', ?, '{"pickcode":"pc3"}', 'active', ?, ?)`,
 			existingSTRM, recentTS, recentTS, missingSTRM, oldTS, oldTS, outsideSTRM, oldTS, oldTS)
+		if e != nil {
+			return e
+		}
+		_, e = tx.ExecContext(c, `INSERT INTO asset_delivery_receipt(asset_id,work_id,episode_id,order_id,transfer_id,provider,account_binding,remote_id,remote_path,strm_path,strm_digest,created_at)
+VALUES('a_exist','tv:800','tv:800:S01E01','ord_ok','transfer_ok','pan115','test','r1','/Media/exist.mkv',?,printf('%064d',0),?)`, existingSTRM, recentTS)
 		return e
 	}); err != nil {
 		t.Fatal(err)

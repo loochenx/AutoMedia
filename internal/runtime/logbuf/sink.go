@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 )
 
 const (
@@ -36,11 +37,10 @@ func NewRotatingFileSink(path string, maxBytes int64, keepFiles int) (*RotatingF
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := openPrivateLog(path)
 	if err != nil {
 		return nil, err
 	}
-	_ = os.Chmod(path, 0o600)
 	var size int64
 	if info, statErr := f.Stat(); statErr == nil {
 		size = info.Size()
@@ -54,8 +54,26 @@ func NewRotatingFileSink(path string, maxBytes int64, keepFiles int) (*RotatingF
 	}, nil
 }
 
+func openPrivateLog(path string) (*os.File, error) {
+	f, e := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	if e != nil {
+		return nil, e
+	}
+	info, e := f.Stat()
+	if e != nil || !info.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("unsafe log file")
+	}
+	if e = f.Chmod(0600); e != nil {
+		f.Close()
+		return nil, e
+	}
+	return f, nil
+}
+
 func (s *RotatingFileSink) Write(e Entry) error {
 	e.Message = Redact(e.Message)
+	e.Category = Redact(e.Category)
 	line, err := json.Marshal(e)
 	if err != nil {
 		return err
@@ -91,11 +109,10 @@ func (s *RotatingFileSink) rotateLocked() error {
 	}
 	_ = os.Rename(s.path, fmt.Sprintf("%s.1", s.path))
 
-	f, err := os.OpenFile(s.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := openPrivateLog(s.path)
 	if err != nil {
 		return err
 	}
-	_ = os.Chmod(s.path, 0o600)
 	s.file = f
 	s.size = 0
 	return nil
