@@ -143,3 +143,78 @@ test("检查连接只反映服务证据，不把 HTTP 200 或未验证凭据当�
   await expect(page.getByText(message,{exact:true})).toBeVisible();
   expect(calls).toEqual(["pansou","pansou","tmdb"]);expect(f.writes).toEqual([]);
 });
+
+test("115 状态响应不完整时保留当前配置分区，只重新读取本地记录",async({page})=>{
+  await setup(page);
+  let ready=false;
+  const writes:string[]=[];
+  await page.route("**/api/v1/drives/115/risk-status",route=>route.fulfill({json:ready ? [] : {items:[]}}));
+  page.on("request",req=>{if(req.method()!=="GET" && req.url().includes("/api/v1/")) writes.push(req.method());});
+  await page.goto("/system/config/115?return=maintenance&operation=local.check");
+  await expect(page.getByText("账号状态数据不完整")).toBeVisible();
+  await expect(page.getByRole("heading",{name:"配置中心"})).toBeVisible();
+  await expect(page.getByText(/尚无检查记录|凭据失效|检查正常/)).toHaveCount(0);
+  ready=true;
+  await page.getByRole("button",{name:"重新读取状态"}).click();
+  await expect(page.getByText("连接状态：尚无检查记录")).toBeVisible();
+  expect(new URL(page.url()).search).toBe("?return=maintenance&operation=local.check");
+  expect(writes).toEqual([]);
+});
+
+test("配置凭据字段缺失和格式错误都不会显示未配置；只读配置后恢复已配置",async({page})=>{
+  await setup(page);
+  type Quality="missing"|"invalid"|"empty"|"null"|"legacy"|"known";
+  let quality:Quality="missing";
+  let firstResponse:Promise<void>|undefined;
+  const writes:string[]=[], reads:Quality[]=[];
+  await page.route("**/api/v1/settings",async route=>{
+    if(route.request().method()!=="GET"){writes.push(route.request().method());return route.fulfill({status:405});}
+    const response=quality;
+    reads.push(response);
+    // Capture the response at the request, not at fulfillment. Holding the
+    // first GET lets the test observe the actual busy state before response.
+    if(firstResponse){const pending=firstResponse;firstResponse=undefined;await pending;}
+    if(response==="empty")return route.fulfill({json:{}});
+    if(response==="null")return route.fulfill({json:null});
+    if(response==="legacy")return route.fulfill({json:{tempDir:"/old"}});
+    const fields=response==="missing"?{}:{pan115Cookie:{state:"stored",source:"legacy-env",sensitive:true,configured:response==="known"?true:"bad",supported:true,editable:false,restartRequired:false}};
+    return route.fulfill({json:{revision:1,effectiveRevision:1,fields,restartRequiredKeys:[],portableKeys:[]}});
+  });
+  page.on("request",req=>{if(req.method()!=="GET" && req.url().includes("/api/v1/"))writes.push(req.method());});
+  await page.goto("/system/config/115?return=maintenance&operation=local.check");
+  await expect(page.getByText("登录凭据：未核实")).toBeVisible();
+  await expect(page.getByText("登录凭据：未配置")).toHaveCount(0);
+  const read=page.getByRole("button",{name:"重新读取配置"});
+  const expected:Quality[]=["missing"];
+  expect(reads).toEqual(expected);
+  for(const next of ["invalid","empty","null","legacy"] as const){
+    quality=next;
+    let release!:()=>void;
+    firstResponse=new Promise<void>(resolve=>{release=resolve;});
+    try{
+      await read.click();
+      await expect.poll(()=>[...reads]).toEqual([...expected,next]);
+      await expect(read).toBeDisabled();
+      await expect(page.getByText("登录凭据：未核实")).toBeVisible();
+    }finally{release();firstResponse=undefined;}
+    // The production query retries one invalid response automatically. Do not
+    // advance the fixture until both responses from this stage were requested
+    // and the busy→idle transition proves the query is fully settled.
+    expected.push(next,next);
+    await expect.poll(()=>[...reads]).toEqual(expected);
+    await expect(read).toBeEnabled();
+    await expect(page.getByText("登录凭据：未核实")).toBeVisible();
+    await expect(page.getByText("登录凭据：未配置")).toHaveCount(0);
+    await expect(page.getByText("登录凭据：已配置")).toHaveCount(0);
+    await expect(page.getByText("暂无网盘")).toHaveCount(0);
+  }
+  quality="known";
+  await read.click();
+  await expect(page.getByText("登录凭据：已配置")).toBeVisible();
+  await expect(read).toHaveCount(0);
+  expected.push("known");
+  expect(reads).toEqual(expected);
+  await expect(page.getByRole("heading",{name:"配置中心"})).toBeVisible();
+  expect(new URL(page.url()).search).toBe("?return=maintenance&operation=local.check");
+  expect(writes).toEqual([]);
+});

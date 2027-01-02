@@ -384,14 +384,14 @@ function JobsQueuePage({ section, summary }: { section?: "inbox" | "queue"; summ
           </div>}
           {queueHistory && <div className="module-tabs" role="group" aria-label="作业记录范围">
             <Button variant="outline" aria-pressed={failuresOnly} className={failuresOnly ? "active" : ""} onClick={() => selectHistoryScope("failed")}>失败记录</Button>
-            <Button variant="outline" aria-pressed={!failuresOnly} className={!failuresOnly ? "active" : ""} onClick={() => selectHistoryScope("all")}>全部执行</Button>
+            <Button variant="outline" aria-pressed={!failuresOnly} className={!failuresOnly ? "active" : ""} onClick={() => selectHistoryScope("all")}>全部记录</Button>
           </div>}
           {bucket.key === "watch" && <p className="muted">查看记录不会重新下载。</p>}
           {isInboxSection && bucketTotal("watch") > 0 && <Button asChild variant="ghost"><Link to="/jobs/queue?state=watch">
             查看转存记录 · {bucketTotal("watch")}
           </Link></Button>}
           {(!canonical || bucket.key !== "attention") && (chips.length > 1 || activeFunction) && (
-            <div className="job-chips" aria-label="按功能筛选">
+            <div className="job-chips" role="group" aria-label="按功能筛选">
               <Button variant="outline"
                 aria-pressed={!activeFunction}
                 className={activeFunction ? "" : "active"}

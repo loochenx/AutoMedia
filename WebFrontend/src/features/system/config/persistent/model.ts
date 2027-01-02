@@ -1,5 +1,5 @@
 import { api } from "@/api";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 import type { components } from "@/generated/api";
 export type Schema = components["schemas"];
@@ -9,7 +9,59 @@ export type Snapshot = Pick<Schema["SettingsResponse"], "revision" | "effectiveR
 export type Changes = Schema["SettingsSave"]["changes"];
 export const endpoint = "/api/v1/settings";
 export const queryKey = ["settings"] as const;
-export const useSettingsQuery = () => useQuery({ queryKey, queryFn: ({ signal }) => api<unknown>(endpoint, { signal }) });
+// Recognize the documented old flat settings contract, including servers
+// that expose only supported fields. An empty object is not a legacy response.
+const legacyScalarTypes: Record<string, "text"|"boolean"|"integer"> = {
+  tempDir:"text", targetDir:"text", localMediaRoot:"text", embyMediaRoot:"text",
+  recycleDir:"text", redirectBaseURL:"text", playBaseURL:"text", httpProxy:"text",
+  tmdbAPIBaseURL:"text", embyURL:"text", pansouAPIAddress:"text", tgChatId:"text",
+  monitoredTgChannels:"text", resourcePrewarmScope:"text", organizeDedupeRule:"text",
+  tmdbUseProxy:"boolean", tmdbAPIKeyConfigured:"boolean", pansouTokenConfigured:"boolean",
+  telegramUserAPIConfigured:"boolean", tgBotTokenConfigured:"boolean", enableTgNotify:"boolean", enableTgIntake:"boolean",
+  jobRetentionDays:"integer", taskEventRetentionDays:"integer", logBufferSize:"integer",
+};
+const nullableLegacyText = new Set(["tempDir","targetDir","localMediaRoot","embyMediaRoot","recycleDir","httpProxy","embyURL","pansouAPIAddress","tgChatId","monitoredTgChannels"]);
+function flatSettings(value: Record<string,unknown>) {
+  const known = Object.keys(legacyScalarTypes).filter(key=>Object.hasOwn(value,key));
+  const valid = known.every(key=>{
+    const field=value[key];
+    switch (legacyScalarTypes[key]) {
+      case "text": return typeof field === "string" || (field === null && nullableLegacyText.has(key));
+      case "boolean": return typeof field === "boolean";
+      case "integer": return Number.isSafeInteger(field);
+    }
+  }) && (!Object.hasOwn(value,"tmdbAPIBaseURLChoices") || Array.isArray(value.tmdbAPIBaseURLChoices) && value.tmdbAPIBaseURLChoices.every(v=>typeof v==="string"));
+  return {valid, hasEvidence:known.length>0};
+}
+function settingsObject(value:unknown): value is Record<string,unknown> {
+  return !!value && typeof value==="object" && !Array.isArray(value);
+}
+export function isLegacySettings(value:unknown): boolean {
+  if (!settingsObject(value) || looksRevisioned(value)) return false;
+  const flat=flatSettings(value);
+  return flat.valid && flat.hasEvidence;
+}
+const revisionedClients = new WeakSet<QueryClient>();
+// Every consumer of the shared cache uses this reader. Reject bad responses
+// before replacing the previous snapshot; never silently downgrade an active
+// client to legacy writes after it has observed revisioned settings.
+export async function readSettings(client:QueryClient, signal: AbortSignal): Promise<Schema["SettingsResponse"]> {
+  if (revisioned(client.getQueryData(queryKey))) revisionedClients.add(client);
+  const value = await api<unknown>(endpoint, { signal });
+  if (!settingsObject(value)) throw new Error("配置数据不完整");
+  if (looksRevisioned(value)) revisionedClients.add(client);
+  const flat = flatSettings(value);
+  if (revisioned(value) && flat.valid) {
+    revisionedClients.add(client);
+    return value as Schema["SettingsResponse"];
+  }
+  if (revisionedClients.has(client) || !isLegacySettings(value)) throw new Error("配置数据不完整");
+  return value as Schema["SettingsResponse"];
+}
+export const useSettingsQuery = () => {
+  const client=useQueryClient();
+  return useQuery({ queryKey, queryFn: ({ signal }) => readSettings(client,signal) });
+};
 export function revisioned(v: unknown): v is Snapshot {
   if (!v || typeof v !== "object") return false;
   const obj = v as Partial<Snapshot>;
@@ -19,7 +71,7 @@ export function revisioned(v: unknown): v is Snapshot {
         && (f.value == null || ["boolean", "string", "number"].includes(typeof f.value)));
 }
 export function looksRevisioned(v: unknown) {
-  return !!v && typeof v === "object" && ("fields" in v || "revision" in v || "effectiveRevision" in v);
+  return !!v && typeof v === "object" && ("fields" in v || "revision" in v || "effectiveRevision" in v || "restartRequiredKeys" in v || "portableKeys" in v);
 }
 export const sections = {
   "115": ["pan115DriveId", "pan115Cookie", "pan115UserAgent"],

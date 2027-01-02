@@ -145,3 +145,76 @@ test("库存仍在核对时保留深链接，只有当前作品响应才进入�
   expect(writes).toEqual([]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+test("洗版样式 525 不挂载无样式操作页；手动刷新仍失败时停下，修复后恢复原范围",async({page})=>{
+  const {writes,reads}=await fixture(page);
+  const url="/library/wash-demo/wash?season=2&washPreview=1";
+  let broken=true, failures=0, documents=0;
+  page.on("request",r=>{if(r.resourceType()==="document" && r.isNavigationRequest())documents++;});
+  await page.route(/\/assets\/washWorkspace-[\w-]+\.css$/,r=>{
+    if(!broken)return r.continue();
+    failures++;
+    return r.fulfill({status:525,contentType:"text/plain",body:"fixture: stylesheet unavailable"});
+  });
+  await page.goto(url);
+  const refresh=page.getByRole("button",{name:"刷新当前页"});
+  await expect(page.getByText("页面样式未能加载")).toBeVisible();
+  await expect(page.getByRole("button",{name:"重试加载"})).toHaveCount(0);
+  await expect(page.getByRole("combobox",{name:"目标版本"})).toHaveCount(0);
+  expect(reads).toEqual([]);
+  expect(failures).toBeGreaterThan(0);
+  expect(documents).toBe(1);
+  await refresh.click();
+  await expect(page.getByText("页面样式未能加载")).toBeVisible();
+  expect(documents).toBe(2);
+  expect(new URL(page.url()).pathname+new URL(page.url()).search).toBe(url);
+  broken=false;
+  await refresh.click();
+  await expect(page.getByRole("combobox",{name:"洗版范围"})).toHaveValue("2");
+  await expect(page.getByRole("combobox",{name:"目标版本"})).toHaveValue("");
+  expect(documents).toBe(3);
+  expect(new URL(page.url()).pathname+new URL(page.url()).search).toBe(url);
+  expect(writes).toEqual([]);
+});
+
+test("共享洗版样式请求未结束时返回任务决策页，不让第二个模块跳过 CSS",async({page})=>{
+  const {writes,reads}=await fixture(page);
+  const url="/library/wash-demo/wash?season=2&washPreview=1";
+  const decision="/jobs/decisions/style-race";
+  let started=0, decisionScripts=0, documents=0;
+  let release!:()=>void;
+  const hold=new Promise<void>(resolve=>{release=resolve;});
+  await page.addInitScript(({url,decision})=>{
+    // Two same-document entries, so native Back exercises the real Router
+    // while the previous lazy route's CSS request is still in flight.
+    if(location.pathname!==new URL(url,location.origin).pathname)return;
+    history.replaceState({idx:0},"",decision);
+    history.pushState({idx:1},"",url);
+  },{url,decision});
+  page.on("request",r=>{
+    if(r.resourceType()==="document" && r.isNavigationRequest())documents++;
+    if(/\/assets\/DecisionPage-[\w-]+\.js$/.test(r.url()))decisionScripts++;
+  });
+  await page.route(/\/assets\/washWorkspace-[\w-]+\.css$/,async r=>{
+    started++;
+    await hold;
+    await r.fulfill({status:525,contentType:"text/plain",body:"fixture: pending stylesheet failed"});
+  });
+  try {
+    await page.goto(url,{waitUntil:"domcontentloaded"});
+    await expect.poll(()=>started).toBe(1);
+    await page.goBack({waitUntil:"commit"});
+    await page.waitForURL("**"+decision);
+    await expect(page.getByText("正在加载页面…")).toBeVisible();
+    expect(decisionScripts).toBe(0);
+    release();
+    await expect(page.getByText("页面样式未能加载")).toBeVisible();
+    await expect(page.getByRole("button",{name:"刷新当前页"})).toBeVisible();
+    expect(new URL(page.url()).pathname).toBe(decision);
+    expect(decisionScripts).toBe(0);
+    expect(started).toBe(1);
+    expect(documents).toBe(1);
+    expect(reads).toEqual([]);
+    expect(writes).toEqual([]);
+  } finally {release();}
+});

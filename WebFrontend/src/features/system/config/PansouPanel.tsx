@@ -1,21 +1,17 @@
+import { useSettingsQuery } from "./persistent/model";
 import { Label } from "@/components/ui/label";
 import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { useQuery } from "@tanstack/react-query";
 import { Check } from "lucide-react";
 import { useState } from "react";
-import { api, patch, post } from "../../../api";
+import { patch, post } from "../../../api";
 import { ActionNotice, ErrorState, Loading, useConfirm } from "../../../shared/ui";
 import { useActionFeedback } from "../../../hooks";
 import type { components } from "../../../generated/api";
-import type { Settings } from "../../../types";
 
 export function Pansou() {
-  const settings = useQuery({
-    queryKey: ["settings"],
-    queryFn: ({ signal }) => api<Settings>("/api/v1/settings", { signal }),
-  });
+  const settings = useSettingsQuery();
   const action = useActionFeedback();
   const confirmation = useConfirm();
   const [draft, setAddress] = useState<string | null>(null);

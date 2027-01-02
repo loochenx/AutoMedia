@@ -533,3 +533,137 @@ test("旧检查注明实际时间，主动重查前不声称实时最新，再�
   await expect(page.getByText("需在飞牛更新", { exact: true })).toBeVisible();
   expect(posts).toEqual(["/api/v1/system/updates/check"]);
 });
+
+// Actual compiled route chunk, not an API error. The original URL stays
+// unavailable even in the next document, modeling the WebKit trace where it
+// remained negatively cached and was never fetched a second time.
+async function updatesChunkFault(page: import("@playwright/test").Page, allowAlternate:()=>boolean, holdAlternate?:()=>Promise<void>) {
+  const attempts:URL[]=[];
+  const writes:string[]=[];
+  let documents=0, updateReads=0;
+  page.on("request", req=>{
+    if(req.resourceType()==="document" && req.isNavigationRequest())documents++;
+    if(req.method()!=="GET" && req.url().includes("/api/v1/"))writes.push(req.method());
+  });
+  await page.route("**/api/v1/**", route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==="/api/v1/system/updates") updateReads++;
+    const json=path.endsWith("/auth/session")?{authenticated:true,csrfToken:"fixture"}
+      :path==="/api/v1/system/updates"?{available:true,connected:true,updateMode:"nas",suiteVersion:"v7.4.1"}
+      :path==="/api/v1/library/options"?[]:path==="/api/v1/library"?{items:[],nextCursor:null,total:0}:{items:[]};
+    return route.fulfill({json});
+  });
+  await page.route(/\/assets\/SystemUpdatesPage-[\w-]{8}\.js(?:\?.*)?$/, async route=>{
+    const asset=new URL(route.request().url());
+    attempts.push(asset);
+    if(asset.searchParams.has("am_retry")){
+      await holdAlternate?.();
+      if(allowAlternate())return route.continue();
+    }
+    return route.fulfill({status:525,contentType:"text/plain",body:"fixture: static asset unavailable"});
+  });
+  return {attempts,writes,documents:()=>documents,updateReads:()=>updateReads};
+}
+function assertSameChunk(attempts:URL[], alternateCount:number) {
+  expect(attempts.length).toBeGreaterThanOrEqual(1+alternateCount);
+  const first=attempts[0];
+  expect(first.search).toBe("");
+  expect(attempts.every(asset=>asset.origin===first.origin && asset.pathname===first.pathname)).toBe(true);
+  const alternate=attempts.filter(asset=>asset.searchParams.has("am_retry"));
+  expect(alternate).toHaveLength(alternateCount);
+  const keys=alternate.map(asset=>{
+    expect([...asset.searchParams.keys()]).toEqual(["am_retry"]);
+    const key=asset.searchParams.get("am_retry");
+    expect(key).toMatch(/^[a-f0-9]{32}$/);
+    return key;
+  });
+  expect(new Set(keys).size).toBe(alternateCount);
+}
+
+test("页面脚本 525 后原位恢复：只点击一次、同一构建模块、没有业务重发", async({page})=>{
+  let allowed=false;
+  const fault=await updatesChunkFault(page,()=>allowed);
+  const url="/system/updates?return=maintenance#notes";
+  await page.goto(url);
+  const retry=page.getByRole("button",{name:"重试加载"});
+  await expect(retry).toBeVisible();
+  expect(fault.updateReads()).toBe(0);
+  assertSameChunk(fault.attempts,0);
+  allowed=true;
+  await retry.click();
+  await expect(page.getByText("运行版本 v7.4.1")).toBeVisible();
+  assertSameChunk(fault.attempts,1);
+  await expect(page.getByRole("button",{name:"重试加载"})).toHaveCount(0);
+  expect(fault.documents()).toBe(1);
+  expect(new URL(page.url()).pathname+new URL(page.url()).search+new URL(page.url()).hash).toBe(url);
+  expect(fault.writes).toEqual([]);
+});
+
+test("页面脚本 525 后原地址恢复，不自动刷新或重发更新操作", async ({page})=>{
+  let allowed=false;
+  const fault=await updatesChunkFault(page,()=>allowed);
+  const url="/system/updates?return=maintenance#notes";
+  await page.goto(url);
+  const retry=page.getByRole("button",{name:"重试加载"});
+  const reload=page.getByRole("button",{name:"刷新当前页"});
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(reload).toBeVisible();
+  assertSameChunk(fault.attempts,1);
+  expect(fault.documents()).toBe(1);
+  expect(fault.updateReads()).toBe(0);
+  expect(new URL(page.url()).pathname+new URL(page.url()).search+new URL(page.url()).hash).toBe(url);
+  allowed=true;
+  await reload.click();
+  // The original URL is still unavailable intentionally (or cached). No
+  // automatic execution/reload loop: only a new explicit click can recover it.
+  await expect(retry).toBeVisible();
+  expect(fault.documents()).toBe(2);
+  expect(fault.updateReads()).toBe(0);
+  assertSameChunk(fault.attempts,1);
+  await retry.click();
+  await expect(page.getByText("运行版本 v7.4.1")).toBeVisible();
+  assertSameChunk(fault.attempts,2);
+  expect(fault.documents()).toBe(2);
+  expect(new URL(page.url()).pathname+new URL(page.url()).search+new URL(page.url()).hash).toBe(url);
+  expect(fault.writes).toEqual([]);
+});
+
+for(const succeeds of [true,false]){
+  test(`备用脚本挂起时离开并返回，当前页面自动接收${succeeds?"成功":"失败"}且只生成一个请求`,async({page})=>{
+    let release!:()=>void;
+    const hold=new Promise<void>(resolve=>{release=resolve;});
+    const fault=await updatesChunkFault(page,()=>succeeds,()=>hold);
+    const url="/system/updates?return=maintenance#notes";
+    const currentUrl=()=>new URL(page.url()).pathname+new URL(page.url()).search+new URL(page.url()).hash;
+    try{
+      await page.goto(url);
+      await page.getByRole("button",{name:"重试加载"}).click();
+      await expect.poll(()=>fault.attempts.filter(asset=>asset.searchParams.has("am_retry")).length).toBe(1);
+      await expect(page.getByRole("button",{name:"正在重试…"})).toBeDisabled();
+      expect(fault.updateReads()).toBe(0);
+      await page.getByRole("link",{name:"媒体库",exact:true}).click();
+      await expect(page.getByRole("heading",{name:"媒体库",exact:true})).toBeVisible();
+      await expect(page.getByRole("button",{name:"正在重试…"})).toHaveCount(0);
+      await page.goBack({waitUntil:"commit"});
+      await expect(page.getByRole("button",{name:"正在重试…"})).toBeDisabled();
+      await expect(page.getByRole("button",{name:"重试加载"})).toHaveCount(0);
+      expect(currentUrl()).toBe(url);
+      expect(fault.updateReads()).toBe(0);
+      assertSameChunk(fault.attempts,1);
+      release();
+      if(succeeds){
+        await expect(page.getByText("运行版本 v7.4.1")).toBeVisible();
+        expect(fault.updateReads()).toBe(1);
+      }else{
+        await expect(page.getByRole("button",{name:"刷新当前页"})).toBeVisible();
+        expect(fault.updateReads()).toBe(0);
+      }
+      await expect(page.getByRole("button",{name:"重试加载"})).toHaveCount(0);
+      assertSameChunk(fault.attempts,1);
+      expect(fault.documents()).toBe(1);
+      expect(currentUrl()).toBe(url);
+      expect(fault.writes).toEqual([]);
+    }finally{release();}
+  });
+}

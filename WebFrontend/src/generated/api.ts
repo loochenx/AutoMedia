@@ -13217,6 +13217,7 @@ export interface operations {
         parameters: {
             query?: {
                 module?: string | null;
+                /** @description Filter by JobSummary.function (search, transfer, organize, strm, delivery, sync, system) before cursor pagination. Empty or omitted means all groups; unknown non-empty values return an empty page. */
                 function?: string | null;
                 state?: string | null;
                 states?: string | null;

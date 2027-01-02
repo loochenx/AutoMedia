@@ -1,3 +1,4 @@
+import { useSettingsQuery } from "./persistent/model";
 import { useConnectionStatus } from "../../../shared/queries/useConnectionStatus";
 import { Label } from "@/components/ui/label";
 import { CardSection } from "@/components/ui/card";
@@ -31,10 +32,7 @@ export type RuntimeTab = "paths" | "network" | "resources" | "retention";
 
 export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
   const [params] = useSearchParams();
-  const settings = useQuery({
-    queryKey: ["settings"],
-    queryFn: ({ signal }) => api<Settings>("/api/v1/settings", { signal }),
-  });
+  const settings = useSettingsQuery();
   const drives = useQuery({
     queryKey: ["drives"],
     queryFn: ({ signal }) => api<Drive[]>("/api/v1/drives", { signal }),

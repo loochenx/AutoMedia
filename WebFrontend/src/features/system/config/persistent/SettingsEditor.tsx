@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
-import { api, ApiError, patch, post } from "@/api";
+import { ApiError, patch, post } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
@@ -10,12 +10,12 @@ import { useUnsavedChanges } from "@/app/navigation/DraftContext";
 import { ActionNotice, useConfirm } from "@/shared/ui";
 import { markFormSaved, useActionFeedback } from "@/hooks";
 import { DriveFacts } from "./DriveFacts";
-import { choices, concealed, endpoint, editable, labels, queryKey, readable, revisioned, sections, sourceLabels, titles, type Schema, type Changes, type Field, type SectionID, type Snapshot } from "./model";
+import { choices, concealed, endpoint, editable, labels, queryKey, readable, readSettings, revisioned, sections, sourceLabels, titles, type Schema, type Changes, type Field, type SectionID, type Snapshot } from "./model";
 
 type Draft = { revision:number; values: Changes };
 type Receipt = Schema["SettingsSaveResult"];
-type Props = { section:SectionID; snapshot:Snapshot; embedded?:boolean; onSaved?:()=>void };
-export function SettingsEditor({section,snapshot,embedded=false,onSaved}:Props) {
+type Props = { section:SectionID; snapshot:Snapshot; embedded?:boolean; onSaved?:()=>void; reading?:boolean; onRead?:()=>void };
+export function SettingsEditor({section,snapshot,embedded=false,onSaved,reading=false,onRead}:Props) {
   const client = useQueryClient();
   const action = useActionFeedback();
   const confirm = useConfirm();
@@ -45,7 +45,7 @@ export function SettingsEditor({section,snapshot,embedded=false,onSaved}:Props) 
     });
   };
   const refresh = async () => {
-    const fresh = await client.fetchQuery({queryKey,queryFn:({signal})=>api<unknown>(endpoint,{signal}),staleTime:0});
+    const fresh = await client.fetchQuery({queryKey,queryFn:({signal})=>readSettings(client,signal),staleTime:0});
     if (!revisioned(fresh)) throw new Error("配置版本未能核对，请刷新。");
     return fresh;
   };
@@ -105,8 +105,10 @@ export function SettingsEditor({section,snapshot,embedded=false,onSaved}:Props) 
     </div>;
   };
   const probe = section==="pansou" ? {path:"pansou", label:"检查当前连接", keys:["pansouToken","pansouAPIAddress"]} : section==="network" ? {path:"tmdb", label:"检查 TMDB 连接", keys:["httpProxy","tmdbAPIBaseURL","tmdbAPIKey","tmdbUseProxy"]} : null;
+  const configured = Object.hasOwn(snapshot.fields, "pan115Cookie") ? snapshot.fields.pan115Cookie?.configured : undefined;
   const content = <><div className="panel-head"><h2>{titles[section]}</h2></div>
-    {section==="115" && <><DriveFacts configured={Boolean(snapshot.fields.pan115Cookie?.configured)}/><p className="form-hint">此处只显示登录状态。已有凭据会保留；恢复旧账号需核对原部署的账号绑定后迁入。</p></>}
+    {section==="115" && <>{typeof configured === "boolean" ? <DriveFacts configured={configured}/> :
+      <div role="alert"><p>登录凭据：未核实</p>{onRead && <Button type="button" variant="outline" disabled={reading} onClick={onRead}>重新读取配置</Button>}</div>}<p className="form-hint">此处只显示登录状态。已有凭据会保留；恢复旧账号需核对原部署的账号绑定后迁入。</p></>}
     {editing && <form className="persistent-config-form" onSubmit={save} ref={form}>
       <fieldset disabled={action.busy || needsRead}><legend className="sr-only">{titles[section]}设置</legend>
         {fields.map(row)}</fieldset>

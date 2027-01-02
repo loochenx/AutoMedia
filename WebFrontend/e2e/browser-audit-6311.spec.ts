@@ -34,7 +34,7 @@ test("有日志但历史时段早于缓存时不把空结果说成正常", async
   await expect(page.getByText("该时段的现存日志中没有匹配记录")).toBeVisible();
 });
 
-test("历史先看失败，全部执行可切换；没有修改和重试", async ({page})=>{
+test("历史先看失败，全部记录可切换；没有修改和重试", async ({page})=>{
   await installMobileFixtures(page);
   const requests:string[]=[];const writes:string[]=[];
   page.on("request",r=>{if(r.method()!=="GET" && r.url().includes("/api/v1/")) writes.push(r.method());});
@@ -45,7 +45,7 @@ test("历史先看失败，全部执行可切换；没有修改和重试", async
   await page.goto("/jobs/queue?state=done");
   await expect(page.getByRole("button",{name:"失败记录",exact:true})).toHaveAttribute("aria-pressed","true");
   await expect.poll(()=>requests.includes("failed")).toBe(true);
-  await page.getByRole("button",{name:"全部执行",exact:true}).click();
+  await page.getByRole("button",{name:"全部记录",exact:true}).click();
   await expect.poll(()=>requests.includes("succeeded,cancelled,failed")).toBe(true);
   expect(writes).toEqual([]);
 });

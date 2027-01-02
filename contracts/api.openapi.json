@@ -26567,6 +26567,7 @@
           {
             "in": "query",
             "name": "function",
+            "description": "Filter by JobSummary.function (search, transfer, organize, strm, delivery, sync, system) before cursor pagination. Empty or omitted means all groups; unknown non-empty values return an empty page.",
             "required": false,
             "schema": {
               "anyOf": [

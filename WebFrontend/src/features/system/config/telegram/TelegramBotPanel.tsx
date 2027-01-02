@@ -1,19 +1,15 @@
+import { useSettingsQuery } from "../persistent/model";
 import { Label } from "@/components/ui/label";
 import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { api, patch } from "../../../../api";
+import { patch } from "../../../../api";
 import { useActionFeedback } from "../../../../hooks";
 import { ActionNotice, ErrorState, Loading, SwitchField, useConfirm } from "../../../../shared/ui";
-import type { Settings } from "../../../../types";
 
 export function TelegramBot() {
-  const settings = useQuery({
-    queryKey: ["settings"],
-    queryFn: ({ signal }) => api<Settings>("/api/v1/settings", { signal }),
-  });
+  const settings = useSettingsQuery();
   const action = useActionFeedback();
   const confirmation = useConfirm();
   const [token, setToken] = useState("");

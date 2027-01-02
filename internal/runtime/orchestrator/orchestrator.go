@@ -543,6 +543,7 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 			"work_id":             workID,
 			"work_title":          title,
 			"status":              subStatus,
+			"source":              triggerSource,
 			"skipped":             true,
 			"playerAuthorization": scope.playerAuth,
 		})

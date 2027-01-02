@@ -323,7 +323,7 @@ func TestTGNormalSweepAndAuthorization(t *testing.T) {
 	if err := s.store.Runtime.ReadDB().QueryRow("SELECT payload_json FROM job_run ORDER BY rowid DESC LIMIT 1").Scan(&payload); err != nil {
 		t.Fatal(err)
 	}
-	row := formatV6JobRow("a", "unattended", "telegram_sync", "succeeded", payload, "", "", "")
+	row := formatV6JobRow("a", "unattended", "telegram_sync", "succeeded", payload, "", "", "", false)
 	if row["source"] != "scheduled" || row["title"] != "Telegram 频道同步 · a" || row["summary"] == "" {
 		t.Fatal(row)
 	}

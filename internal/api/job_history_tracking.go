@@ -57,9 +57,10 @@ func (s *Server) readTrackedJob(ctx context.Context, id string, detail bool) (ma
 	}
 	if !strings.HasPrefix(id, "media:") {
 		var stored, lane, kind, status, payload, lastErr, created, updated string
-		err := s.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT id,lane,job_kind,status,COALESCE(payload_json,'{}'),COALESCE(last_error,''),created_at,updated_at FROM job_run`+lookupJobSQL, raw, id, raw).Scan(&stored, &lane, &kind, &status, &payload, &lastErr, &created, &updated)
+		var reconcileSearch bool
+		err := s.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT id,lane,job_kind,status,COALESCE(payload_json,'{}'),COALESCE(last_error,''),created_at,updated_at, `+reconcileSearchSQL+` FROM job_run`+lookupJobSQL, raw, id, raw).Scan(&stored, &lane, &kind, &status, &payload, &lastErr, &created, &updated, &reconcileSearch)
 		if err == nil {
-			item := formatV6JobRow(stored, lane, kind, status, payload, lastErr, created, updated)
+			item := formatV6JobRow(stored, lane, kind, status, payload, lastErr, created, updated, reconcileSearch)
 			if detail {
 				var result map[string]any
 				if kind != "pack_scan" && kind != "temp_import_run" && kind != "pack_delivery" && kind != "temp_import_group_action" {
