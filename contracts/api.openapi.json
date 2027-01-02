@@ -25598,6 +25598,9 @@
           },
           "503": {
             "description": "No safe provider result"
+          },
+          "501": {
+            "description": "No configured provider probe client; no provider request"
           }
         },
         "summary": "Folders",
@@ -26013,6 +26016,9 @@
           },
           "409": {
             "description": "Shadow mode or protected account"
+          },
+          "501": {
+            "description": "No configured provider probe client; no provider request"
           }
         },
         "summary": "Check Capabilities",
@@ -26059,6 +26065,9 @@
           },
           "409": {
             "description": "Shadow mode or protected account"
+          },
+          "501": {
+            "description": "No configured provider probe client; no provider request"
           }
         },
         "summary": "Test Drive",

@@ -187,6 +187,12 @@ func (s *Server) getDriveProbe(driveID string) (driveProbeState, bool) {
 	return st, ok && st.client == client
 }
 
+func (s *Server) has115ProbeClient() bool {
+	s.clientMu.RLock()
+	defer s.clientMu.RUnlock()
+	return s.panClient != nil
+}
+
 // bound115Client returns only the process's actually configured 115 account.
 // Imported drive rows and the default alias are not evidence of a binding.
 func (s *Server) bound115Client(driveID string) (client *pan115.Client, id string, loginApp any, ok bool) {
@@ -222,6 +228,10 @@ func (s *Server) handleV6Drive115Folders(w http.ResponseWriter, r *http.Request)
 	if s.isShadowMode() {
 		s.logEvent("warning", "shadow", "影子模式已拦截 115 目录浏览")
 		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "影子只读模式未启用115 目录浏览"})
+		return
+	}
+	if !s.has115ProbeClient() {
+		WriteJSON(w, http.StatusNotImplemented, map[string]string{"detail": "115 只读探测尚未就绪，未读取网盘"})
 		return
 	}
 	q := r.URL.Query()
@@ -272,6 +282,10 @@ func (s *Server) handleV6DriveTest(w http.ResponseWriter, r *http.Request) {
 	if s.isShadowMode() {
 		s.logEvent("warning", "shadow", "影子模式已拦截 115 账号检查")
 		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "影子只读模式未启用115 账号检查"})
+		return
+	}
+	if !s.has115ProbeClient() {
+		WriteJSON(w, http.StatusNotImplemented, map[string]string{"detail": "115 只读探测尚未就绪，未读取网盘"})
 		return
 	}
 	client, driveID, loginApp, ok := s.bound115Client(r.PathValue("drive_id"))
@@ -350,6 +364,10 @@ func (s *Server) handleV6DriveCapabilitiesCheck(w http.ResponseWriter, r *http.R
 	if s.isShadowMode() {
 		s.logEvent("warning", "shadow", "影子模式已拦截 115 能力检查")
 		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "影子只读模式未启用115 能力检查"})
+		return
+	}
+	if !s.has115ProbeClient() {
+		WriteJSON(w, http.StatusNotImplemented, map[string]string{"detail": "115 只读探测尚未就绪，未读取网盘"})
 		return
 	}
 	client, driveID, _, ok := s.bound115Client(r.PathValue("drive_id"))
