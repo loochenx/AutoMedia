@@ -115,6 +115,14 @@ func (o *Orchestrator) IsShadowMode() bool {
 	return o.cfg.ShadowMode
 }
 
+// JobCenterStats returns live lane utilization from the underlying JobCenter.
+func (o *Orchestrator) JobCenterStats() (jobcenter.CenterStats, bool) {
+	if o == nil || o.jc == nil {
+		return jobcenter.CenterStats{}, false
+	}
+	return o.jc.Stats(), true
+}
+
 func (o *Orchestrator) log(level, category, message string) {
 	o.mu.Lock()
 	b := o.logs
@@ -584,7 +592,7 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 	epRows, err := o.store.Core.ReadDB().QueryContext(ctx, `
     SELECT e.id, CASE WHEN EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='active') THEN 'active'
       WHEN EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='unverified') THEN 'unverified' ELSE 'missing' END,
-      COALESCE(`+pipeline.ValidAirDateSQL+` AND e.air_date<=? AND NOT `+pipeline.HistoricalHoldSQL+`,0)
+      COALESCE(`+pipeline.EligibleAirDateSQL+` AND NOT `+pipeline.HistoricalHoldSQL+`,0)
     FROM media_episode e JOIN subscription s ON s.work_id=e.work_id AND s.id=? AND s.status='active'
     JOIN media_work w ON w.id=e.work_id
     WHERE e.work_id=? AND (w.media_type='movie' OR (`+pipeline.MatchesScopeSQL+`))
@@ -759,7 +767,7 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 						}
 					} else if blocked {
 						blockedHits++
-					} else if res.Reason == "episode_not_found" && isPan115ShareLink(h.Link, h.LinkType) {
+					} else if res.Reason == "episode_not_found" && (isPan115ShareLink(h.Link, h.LinkType) || isOfflineDownloadLink(h.Link, h.LinkType)) {
 						packResources = append(packResources, h)
 					}
 				}

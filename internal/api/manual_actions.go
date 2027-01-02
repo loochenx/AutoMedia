@@ -77,26 +77,50 @@ func (s *Server) scrapeMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job := orchestrator.ManualJob{ID: "scrape_" + randomHex(10), Kind: "library_scrape", Input: map[string]string{"workId": id}, Run: func(c context.Context) (any, error) {
-		var poster, status, original string
+		var poster, status, original, firstDate string
 		invalid := errors.New("TMDB 未返回对应作品，未修改资料")
 		if kind == "tv" {
 			d, err := client.TVDetails(c, tmdbID, true)
 			if err != nil || d.ID != tmdbID {
 				return nil, invalid
 			}
-			poster, status, original = d.PosterPath, d.Status, d.OriginalName
+			poster, status, original, firstDate = d.PosterPath, d.Status, d.OriginalName, d.FirstAirDate
+			for _, season := range d.Seasons {
+				if season.SeasonNumber < 1 || season.EpisodeCount <= 0 {
+					continue
+				}
+				eps, sErr := client.SeasonAiring(c, tmdbID, season.SeasonNumber, season.ID)
+				if sErr != nil {
+					continue
+				}
+				_ = s.store.Core.Write(c, func(wctx context.Context, tx *sql.Tx) error {
+					for _, ep := range eps {
+						_, _ = tx.ExecContext(wctx, `
+							UPDATE media_episode
+							SET title = CASE WHEN title = '' AND ? != '' THEN ? ELSE title END,
+							    air_date = CASE WHEN air_date = '' AND ? != '' THEN ? ELSE air_date END
+							WHERE work_id = ? AND season_number = ? AND episode_number = ?
+							  AND (title = '' OR air_date = '')
+							  AND NOT EXISTS(SELECT 1 FROM media_asset WHERE work_id = media_episode.work_id AND episode_id = media_episode.id AND status = 'active')
+							  AND NOT EXISTS(SELECT 1 FROM historical_episode_protection h WHERE h.work_id = media_episode.work_id AND (h.season_number = 0 OR (h.season_number = media_episode.season_number AND h.episode_number = media_episode.episode_number)))
+						`, ep.Name, ep.Name, ep.Date, ep.Date, id, season.SeasonNumber, ep.Number)
+					}
+					return nil
+				})
+			}
 		} else {
 			d, err := client.MovieDetails(c, tmdbID, true)
 			if err != nil || d.ID != tmdbID {
 				return nil, invalid
 			}
-			poster, status, original = d.PosterPath, d.Status, d.OriginalTitle
+			poster, status, original, firstDate = d.PosterPath, d.Status, d.OriginalTitle, d.ReleaseDate
 		}
-		if poster == "" && status == "" && original == "" {
+		yearVal := yearFromDate(firstDate)
+		if poster == "" && status == "" && original == "" && yearVal == nil {
 			return nil, invalid
 		}
 		err := s.store.Core.Write(c, func(c context.Context, tx *sql.Tx) error {
-			res, err := tx.ExecContext(c, `UPDATE media_work SET poster_path=coalesce(nullif(?,''),poster_path),airing_status=coalesce(nullif(?,''),airing_status),original_title=coalesce(nullif(?,''),original_title),updated_at=? WHERE id=? AND primary_tmdb_id=? AND media_type=?`, poster, status, original, time.Now().UTC().Format(time.RFC3339Nano), id, tmdbID, kind)
+			res, err := tx.ExecContext(c, `UPDATE media_work SET poster_path=coalesce(nullif(?,''),poster_path),airing_status=coalesce(nullif(?,''),airing_status),original_title=coalesce(nullif(?,''),original_title),year=coalesce(year,?),updated_at=? WHERE id=? AND primary_tmdb_id=? AND media_type=?`, poster, status, original, yearVal, time.Now().UTC().Format(time.RFC3339Nano), id, tmdbID, kind)
 			if err != nil {
 				return err
 			}

@@ -235,6 +235,15 @@ func (s *Server) v6Components(ctx context.Context) (map[string]any, bool) {
 			"lastError":     nil,
 		}
 	}
+	expressLane := map[string]any{"ready": running, "slots": 2, "runningSlots": 0, "queued": 0, "lastError": nil}
+	unattendedLane := map[string]any{"ready": running, "slots": 2, "runningSlots": 0, "queued": 0, "lastError": nil}
+	if s.orch != nil {
+		if st, ok := s.orch.JobCenterStats(); ok {
+			laneReady := running && !st.Draining
+			expressLane = map[string]any{"ready": laneReady, "slots": st.Express.Slots, "runningSlots": st.Express.Running, "queued": st.Express.Queued, "lastError": nil}
+			unattendedLane = map[string]any{"ready": laneReady, "slots": st.Unattended.Slots, "runningSlots": st.Unattended.Running, "queued": st.Unattended.Queued, "lastError": nil}
+		}
+	}
 	return map[string]any{
 		"database": map[string]any{"ready": dbReady, "lastError": dbErr},
 		"pipeline": map[string]any{"ready": running, "disabled": false, "lastError": nil},
@@ -242,8 +251,8 @@ func (s *Server) v6Components(ctx context.Context) (map[string]any, bool) {
 			"ready":    running,
 			"disabled": false,
 			"lanes": map[string]any{
-				"express":    map[string]any{"ready": true, "slots": 2, "runningSlots": 2, "lastError": nil},
-				"unattended": map[string]any{"ready": true, "slots": 2, "runningSlots": 2, "lastError": nil},
+				"express":    expressLane,
+				"unattended": unattendedLane,
 			},
 		},
 		"scheduler":     map[string]any{"ready": running, "disabled": false, "lastError": nil},
@@ -804,16 +813,99 @@ func (s *Server) handleV6SystemConnections(w http.ResponseWriter, _ *http.Reques
 }
 
 func (s *Server) handleV6Dashboard(w http.ResponseWriter, r *http.Request) {
-	var subsCount, worksCount, activeTasks, completedTasks, failedTasks int
+	var subsCount, worksCount, activeTasks, completedTasks, failedTasks, importedRecently, importedPreviously int
+	now := time.Now().UTC()
+	recentCutoff := now.AddDate(0, 0, -7).Format(time.RFC3339)
 	if s.store != nil && s.store.Core != nil {
 		_ = s.store.Core.ReadDB().QueryRow(`SELECT COUNT(*) FROM subscription WHERE status != 'archived'`).Scan(&subsCount)
 		_ = s.store.Core.ReadDB().QueryRow(`SELECT COUNT(*) FROM media_work`).Scan(&worksCount)
+		_ = s.store.Core.ReadDB().QueryRow(`SELECT COUNT(*) FROM media_asset WHERE status = 'active' AND created_at >= ?`, recentCutoff).Scan(&importedRecently)
+		_ = s.store.Core.ReadDB().QueryRow(`SELECT COUNT(*) FROM media_asset WHERE status = 'active' AND created_at < ?`, recentCutoff).Scan(&importedPreviously)
 	}
 	if s.store != nil && s.store.Runtime != nil {
 		_ = s.store.Runtime.ReadDB().QueryRow(`SELECT COUNT(DISTINCT canonical_episode_id) FROM acquisition_order WHERE status IN ('queued','running','waiting_user') AND active_lock_key IS NOT NULL`).Scan(&activeTasks)
 		_ = s.store.Runtime.ReadDB().QueryRow(`SELECT COUNT(*) FROM acquisition_order WHERE status = 'succeeded'`).Scan(&completedTasks)
 		_ = s.store.Runtime.ReadDB().QueryRow(`SELECT COUNT(*) FROM acquisition_order WHERE status = 'failed'`).Scan(&failedTasks)
 	}
+
+	var nextRun any
+	if s.store != nil && s.store.Core != nil {
+		var bestKey string
+		var bestAt time.Time
+		for _, key := range []string{"subscription.reconcile", "resource.refresh"} {
+			sched := orchestrator.Schedule{Enabled: key == "subscription.reconcile", Cron: "*/15 * * * *"}
+			var raw string
+			err := s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT value_json FROM app_config WHERE section='operation_schedule' AND key=?`, key).Scan(&raw)
+			if err == nil {
+				if json.Unmarshal([]byte(raw), &sched) != nil {
+					continue
+				}
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if !sched.Enabled {
+				continue
+			}
+			at, nErr := orchestrator.NextRun(sched.Cron, now)
+			if nErr != nil || at.IsZero() {
+				continue
+			}
+			if bestAt.IsZero() || at.Before(bestAt) {
+				bestAt = at
+				bestKey = key
+			}
+		}
+		if !bestAt.IsZero() {
+			nextRun = map[string]any{"id": bestKey, "at": bestAt.UTC().Format(time.RFC3339)}
+		}
+	}
+
+	enrichOrders := func(query string) []map[string]any {
+		out := make([]map[string]any, 0)
+		if s.store == nil || s.store.Runtime == nil {
+			return out
+		}
+		rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(), query)
+		if err != nil {
+			return out
+		}
+		type ordRow struct{ id, workID, epID, state, updatedAt string }
+		var list []ordRow
+		for rows.Next() {
+			var it ordRow
+			if rows.Scan(&it.id, &it.workID, &it.epID, &it.state, &it.updatedAt) == nil {
+				list = append(list, it)
+			}
+		}
+		rows.Close()
+		for _, it := range list {
+			title := it.workID
+			var season, episode any
+			if s.store.Core != nil {
+				_ = s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT title FROM media_work WHERE id=?`, it.workID).Scan(&title)
+				var sn, ep int
+				if s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT season_number, episode_number FROM media_episode WHERE id=?`, it.epID).Scan(&sn, &ep) == nil {
+					season = sn
+					episode = ep
+				}
+			}
+			row := map[string]any{
+				"id":        it.id,
+				"title":     title,
+				"season":    season,
+				"episode":   episode,
+				"state":     it.state,
+				"updatedAt": it.updatedAt,
+			}
+			if it.state == "succeeded" {
+				row["completedAt"] = it.updatedAt
+			}
+			out = append(out, row)
+		}
+		return out
+	}
+	recentImported := enrichOrders(`SELECT id, work_id, COALESCE(canonical_episode_id, ''), status, updated_at FROM acquisition_order WHERE status = 'succeeded' AND stage = 'deliver' ORDER BY updated_at DESC LIMIT 5`)
+	recentFailed := enrichOrders(`SELECT id, work_id, COALESCE(canonical_episode_id, ''), status, updated_at FROM acquisition_order WHERE status IN ('failed','waiting_user') ORDER BY updated_at DESC LIMIT 5`)
 
 	pansouConn := map[string]any{
 		"configured":    false,
@@ -866,12 +958,12 @@ func (s *Server) handleV6Dashboard(w http.ResponseWriter, r *http.Request) {
 			"activeTasks":        activeTasks,
 			"completedTasks":     completedTasks,
 			"failedTasks":        failedTasks,
-			"importedRecently":   0,
-			"importedPreviously": 0,
+			"importedRecently":   importedRecently,
+			"importedPreviously": importedPreviously,
 		},
-		"nextRun":        nil,
-		"recentImported": []any{},
-		"recentFailed":   []any{},
+		"nextRun":        nextRun,
+		"recentImported": recentImported,
+		"recentFailed":   recentFailed,
 		"resources":      s.loadResourceStatsSummary(r.Context()),
 	})
 }
@@ -903,17 +995,17 @@ func (s *Server) handleV6SubscriptionsList(w http.ResponseWriter, r *http.Reques
 		where = ""
 	}
 
-	query := "WITH " + catalogViews + fmt.Sprintf(`
+	query := "WITH " + catalogViews + `
 		SELECT s.id, w.title, w.original_title, w.primary_tmdb_id, s.season_number,
 		       w.media_type, s.status, w.poster_path, COALESCE(s.quality_policy_json, '{}'),
 		       COALESCE(s.source_pref_json, '{}'), s.created_at, s.updated_at,
-  (SELECT count(*) FROM subscription_display_episodes e WHERE e.work_id=s.work_id AND `+visibleToSub+` AND
-   (w.media_type='movie' OR (`+matchesScopeSQL+`)) AND `+validAirDateSQL+` AND e.air_date<=? AND NOT `+activeInventorySQL+`)
+  (SELECT count(*) FROM subscription_display_episodes e WHERE e.work_id=s.work_id AND ` + visibleToSub + ` AND
+   (w.media_type='movie' OR (` + matchesScopeSQL + `)) AND ` + pipeline.EligibleAirDateSQL + ` AND NOT ` + activeInventorySQL + `)
 		FROM subscription s
 		JOIN media_work w ON w.id = s.work_id
-		%s
+		` + where + `
 		ORDER BY s.created_at DESC
-	`, where)
+	`
 
 	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), query, libraryToday())
 	if err != nil {
@@ -1164,7 +1256,7 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 	WriteJSON(w, http.StatusOK, result)
 }
 
-func (s *Server) syncSubscriptionEpisodes(ctx context.Context, subID, mediaType string, tmdbID int, season *int) int {
+func (s *Server) syncSubscriptionEpisodes(ctx context.Context, subID, mediaType string, tmdbID int, season *int, fallbackReleaseDate ...string) int {
 	if s.store == nil || s.store.Core == nil || tmdbID <= 0 {
 		return 0
 	}
@@ -1183,6 +1275,12 @@ func (s *Server) syncSubscriptionEpisodes(ctx context.Context, subID, mediaType 
 				origTitle = md.OriginalTitle
 				posterPath = md.PosterPath
 				yearVal = yearFromDate(md.ReleaseDate)
+			}
+		}
+		if strings.TrimSpace(releaseDate) == "" && len(fallbackReleaseDate) > 0 {
+			releaseDate = strings.TrimSpace(fallbackReleaseDate[0])
+			if yearVal == nil {
+				yearVal = yearFromDate(releaseDate)
 			}
 		}
 		epID := fmt.Sprintf("movie:%d:S00E00", tmdbID)
@@ -1368,7 +1466,14 @@ func (s *Server) handleV6SubscriptionCreate(w http.ResponseWriter, r *http.Reque
 		WriteJSON(w, 500, map[string]string{"detail": "无法保存订阅"})
 		return
 	}
-	s.syncSubscriptionEpisodes(r.Context(), subID, mediaType, req.TMDBID, req.Season)
+	s.syncSubscriptionEpisodes(r.Context(), subID, mediaType, req.TMDBID, req.Season, date)
+
+	var jobID any
+	if !strings.HasSuffix(r.URL.Path, "/create-only") && s.orch != nil {
+		if id, jErr := s.orch.EnqueueReconcile(r.Context(), subID, jobcenter.LaneExpress, "create"); jErr == nil && id != "" {
+			jobID = id
+		}
+	}
 
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"id":        subID,
@@ -1380,7 +1485,7 @@ func (s *Server) handleV6SubscriptionCreate(w http.ResponseWriter, r *http.Reque
 		"enabled":   true,
 		"status":    "active",
 		"restored":  false,
-		"jobId":     nil,
+		"jobId":     jobID,
 		"createdAt": now,
 	})
 }

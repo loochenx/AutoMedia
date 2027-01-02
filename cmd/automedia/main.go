@@ -91,6 +91,11 @@ func main() {
 	if skipped := effective.BootstrapSkipped(); len(skipped) > 0 {
 		slog.Warn("legacy settings require review", "fields", skipped)
 	}
+	if updates != nil {
+		if proxyURL := effective.String("httpProxy"); proxyURL != "" {
+			updates.Transport = netroute.NewHTTP(proxyURL, netroute.DeploymentBypass(), 90*time.Second).Transport
+		}
+	}
 	services, err := buildRuntime(effective, os.Getenv("AUTOMEDIA_SHADOW_MODE"), netroute.DeploymentBypass(), strmKeyPath, func(reason string) {
 		slog.Warn("pan115 global risk circuit breaker tripped", "reason", reason)
 		sse.Publish("pan115.circuit", map[string]any{"open": true, "reason": reason})
@@ -307,7 +312,9 @@ func main() {
 	case <-swap:
 		// Never force-cancel an in-flight external write to install an update.
 		slog.Info("draining before compatible application update")
-		if err := lm.Drain(context.Background()); err != nil {
+		drainCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if err := lm.Drain(drainCtx); err != nil {
 			updates.RecordFailure()
 			slog.Error("update drain failed", "error", err)
 			os.Exit(1)

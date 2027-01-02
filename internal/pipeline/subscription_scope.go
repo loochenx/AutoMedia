@@ -8,6 +8,10 @@ const ScopeStartSQL = `CASE WHEN json_valid(s.quality_policy_json) THEN MAX(1,CA
 const MatchesScopeSQL = `((s.season_number IS NULL AND e.season_number>0) OR s.season_number=e.season_number) AND e.episode_number >= ` + ScopeStartSQL
 const ValidAirDateSQL = `(e.air_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND date(e.air_date,'+0 days')=e.air_date AND substr(e.air_date,1,4)!='0000')`
 
+// EligibleAirDateSQL enforces YYYY-MM-DD <= today for TV episodes and dated movies,
+// while allowing movie S00E00 rows whose release date is empty/unknown.
+const EligibleAirDateSQL = `((e.work_id LIKE 'movie:%' AND trim(e.air_date)='') OR (` + ValidAirDateSQL + ` AND e.air_date<=?))`
+
 func SubscriptionToday() string { return time.Now().UTC().Add(8 * time.Hour).Format(time.DateOnly) }
 
 // Callers must alias the target episode as e. Never let a refreshed/native

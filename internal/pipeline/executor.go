@@ -478,9 +478,38 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		return res, err
 	}
 	if !acqRes.Completed {
-		e.markState(ctx, req.TransferID, TransferPolling, "")
-		res.TransferState = TransferPolling
-		return res, nil
+		if req.Mode == storage.AcquireOfflineDownload && acqRes.ProviderTaskID != "" {
+			if poller, ok := e.acquirer.(interface {
+				PollOffline(context.Context, string) (float64, bool, error)
+			}); ok {
+			pollLoop:
+				for poll := 0; poll < 3; poll++ {
+					select {
+					case <-ctx.Done():
+						break pollLoop
+					case <-time.After(2 * time.Second):
+					}
+					var done bool
+					var pErr error
+					_ = e.coord.Do(ctx, pri, func(c context.Context) error {
+						_, done, pErr = poller.PollOffline(c, acqRes.ProviderTaskID)
+						return pErr
+					})
+					if done && pErr == nil {
+						acqRes.Completed = true
+						break
+					}
+					if pErr != nil {
+						break
+					}
+				}
+			}
+		}
+		if !acqRes.Completed {
+			e.markState(ctx, req.TransferID, TransferPolling, "")
+			res.TransferState = TransferPolling
+			return res, nil
+		}
 	}
 
 	// Once accepted, any interruption requires reconciliation against the original directory.

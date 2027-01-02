@@ -180,3 +180,46 @@ func TestLoadWorkIdentityContextPopulatesAnchorsSegmentsAndRedirects(t *testing.
 		t.Fatalf("expected alias redirect match, got %+v", res)
 	}
 }
+
+func TestMovieEmptyAirDatePlannedAndLinkClassifiers(t *testing.T) {
+	ctx := context.Background()
+	ds, err := db.OpenDualStore(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close(ctx)
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	if err := ds.Core.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		if _, e := tx.ExecContext(c, `INSERT INTO media_work(id, media_type, primary_tmdb_id, title, updated_at) VALUES ('movie:10', 'movie', 10, '无日期电影', ?), ('movie:11', 'movie', 11, '未来电影', ?)`, now, now); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(c, `INSERT INTO subscription(id, work_id, status, created_at, updated_at) VALUES ('sub_m10', 'movie:10', 'active', ?, ?), ('sub_m11', 'movie:11', 'active', ?, ?)`, now, now, now, now); e != nil {
+			return e
+		}
+		_, e := tx.ExecContext(c, `INSERT INTO media_episode(id, work_id, season_number, episode_number, air_date, title) VALUES ('movie:10:S00E00', 'movie:10', 0, 0, '', '无日期电影'), ('movie:11:S00E00', 'movie:11', 0, 0, '2099-12-31', '未来电影')`)
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	o := &Orchestrator{store: ds}
+	if !o.eligibleMissingEpisode(ctx, "sub_m10", "movie:10", "movie:10:S00E00") {
+		t.Fatal("movie with empty air_date must be eligible")
+	}
+	if o.eligibleMissingEpisode(ctx, "sub_m11", "movie:11", "movie:11:S00E00") {
+		t.Fatal("movie with future air_date must not be eligible")
+	}
+	if !isPan115ShareLink("https://anxia.com/s/sw123", "") {
+		t.Fatal("anxia.com/s/ must be recognized as 115 share")
+	}
+	if !isOfflineDownloadLink("magnet:?xt=urn:btih:abc123", "") {
+		t.Fatal("magnet link must be recognized as offline download")
+	}
+	if !isOfflineDownloadLink("ed2k://|file|a.mkv|123|abc|/", "") {
+		t.Fatal("ed2k link must be recognized as offline download")
+	}
+	if isOfflineDownloadLink("https://115.com/s/sw123", "pan115_share") {
+		t.Fatal("115 share must not be classified as offline download")
+	}
+}

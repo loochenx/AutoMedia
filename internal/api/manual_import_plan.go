@@ -61,7 +61,7 @@ func importAssignmentFrom(c context.Context, db importCoreReader, choice importC
 	 (w.primary_tmdb_id=? AND e.season_number=? AND e.episode_number=? AND a.id IS NULL) OR
 	 (w.primary_tmdb_id<>? AND r.id IS NOT NULL))
 	AND (w.media_type='movie' OR (` + pipeline.MatchesScopeSQL + `))
-	AND ` + pipeline.ValidAirDateSQL + ` AND e.air_date<=? AND NOT ` + pipeline.HistoricalHoldSQL + ``
+	AND ` + pipeline.EligibleAirDateSQL + ` AND NOT ` + pipeline.HistoricalHoldSQL + ``
 	rows, err := db.QueryContext(c, q, fmt.Sprint(choice.TMDB), choice.Season, choice.Episode, choice.Subscription, choice.Kind, choice.TMDB, choice.Season, choice.Episode, choice.TMDB, pipeline.SubscriptionToday())
 	if err != nil {
 		return v, err

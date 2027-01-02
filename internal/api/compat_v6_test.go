@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -2353,5 +2354,164 @@ func TestV6EpisodeResolutionPutOrganizeCancelAndLiveDriveProbes(t *testing.T) {
 	}
 	if rr := reqDo(http.MethodGet, "/api/v1/drives", nil); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"credentialValid":true`) {
 		t.Fatalf("drives list after probe = %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestBatch3SubscriptionAutoReconcileDashboardReadyzAndStrmSync(t *testing.T) {
+	ctx := context.Background()
+	ds, err := db.OpenDualStore(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close(ctx)
+
+	mediaRoot := t.TempDir()
+	keyDir := t.TempDir()
+	keyPath := filepath.Join(keyDir, "strm-sign.key")
+	if err := os.WriteFile(keyPath, []byte("0123456789abcdef0123456789abcdef"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	existingSTRM := filepath.Join(mediaRoot, "exist.strm")
+	missingSTRM := filepath.Join(mediaRoot, "miss.strm")
+	outsideSTRM := filepath.Join(keyDir, "outside.strm")
+	if err := os.WriteFile(existingSTRM, []byte("old-content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	recentTS := now.Add(-24 * time.Hour).Format(time.RFC3339)
+	oldTS := now.Add(-30 * 24 * time.Hour).Format(time.RFC3339)
+	if err := ds.Core.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		if _, e := tx.ExecContext(c, `INSERT INTO media_work(id, media_type, primary_tmdb_id, title, updated_at) VALUES ('tv:800', 'tv', 800, '统计测试剧', ?)`, recentTS); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(c, `INSERT INTO media_episode(id, work_id, season_number, episode_number, air_date, title) VALUES ('tv:800:S01E01', 'tv:800', 1, 1, '2026-01-01', '第1集'), ('tv:800:S01E02', 'tv:800', 1, 2, '2026-01-02', '第2集'), ('tv:800:S01E03', 'tv:800', 1, 3, '2026-01-03', '第3集')`); e != nil {
+			return e
+		}
+		_, e := tx.ExecContext(c, `INSERT INTO media_asset(id, work_id, episode_id, remote_id, remote_path, strm_path, provider_meta_json, status, created_at, updated_at) VALUES
+			('a_exist', 'tv:800', 'tv:800:S01E01', 'r1', '/Media/exist.mkv', ?, '{"pickcode":"pc1"}', 'active', ?, ?),
+			('a_miss', 'tv:800', 'tv:800:S01E02', 'r2', '/Media/miss.mkv', ?, '{"pickcode":"pc2"}', 'active', ?, ?),
+			('a_out', 'tv:800', 'tv:800:S01E03', 'r3', '/Media/out.mkv', ?, '{"pickcode":"pc3"}', 'active', ?, ?)`,
+			existingSTRM, recentTS, recentTS, missingSTRM, oldTS, oldTS, outsideSTRM, oldTS, oldTS)
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ds.Runtime.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		_, e := tx.ExecContext(c, `INSERT INTO acquisition_order(id, work_id, canonical_episode_id, trigger_type, stage, status, created_at, updated_at) VALUES
+			('ord_ok', 'tv:800', 'tv:800:S01E01', 'subscription', 'deliver', 'succeeded', ?, ?),
+			('ord_fail', 'tv:800', 'tv:800:S01E02', 'subscription', 'transfer', 'failed', ?, ?)`,
+			recentTS, recentTS, recentTS, recentTS)
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	jc := jobcenter.New(jobcenter.DefaultConfig())
+	jc.Start(2, 2)
+	defer jc.Drain(ctx)
+	orch := orchestrator.New(ds, jc, nil, nil, orchestrator.Config{ShadowMode: false})
+	srv := NewServer(lifecycle.NewManager(), NewSSEHub(), pan115.NewCoordinator(0, nil), "", "7.4.3-test")
+	cfgJSON, _ := json.Marshal(map[string]any{
+		"localMediaRoot":  mediaRoot,
+		"redirectBaseURL": "http://192.168.0.4:11580",
+		"pan115DriveId":   "d1",
+		"pan115Cookie":    "UID=1; CID=2; SEID=3",
+	})
+	seedLegacyHTTPSettings(t, ds, string(cfgJSON))
+	attachTestConfig(t, srv, ds)
+	srv.AttachStore(ds)
+	srv.AttachOrchestrator(orch)
+	srv.AttachAssetGrantRuntime("bound", "d1", keyPath, nil)
+	h := srv.Handler()
+	cookies, csrf := loginForFenceTest(t, h)
+	reqDo := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr *bytes.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, rdr)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", csrf)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// 1. POST /api/v1/subscriptions auto-enqueues reconcile; /create-only does not.
+	rAuto := reqDo(http.MethodPost, "/api/v1/subscriptions", map[string]any{"title": "自动对账剧", "tmdbId": 901, "kind": "tv"})
+	var autoOut struct {
+		JobID *string `json:"jobId"`
+	}
+	if rAuto.Code != http.StatusOK || json.Unmarshal(rAuto.Body.Bytes(), &autoOut) != nil || autoOut.JobID == nil || *autoOut.JobID == "" {
+		t.Fatalf("expected non-empty jobId on create, got %d %s", rAuto.Code, rAuto.Body.String())
+	}
+	rOnly := reqDo(http.MethodPost, "/api/v1/subscriptions/create-only", map[string]any{"title": "仅创建剧", "tmdbId": 902, "kind": "tv"})
+	var onlyOut struct {
+		JobID *string `json:"jobId"`
+	}
+	if rOnly.Code != http.StatusOK || json.Unmarshal(rOnly.Body.Bytes(), &onlyOut) != nil || onlyOut.JobID != nil {
+		t.Fatalf("expected nil jobId on create-only, got %d %s", rOnly.Code, rOnly.Body.String())
+	}
+
+	// 2. GET /readyz reports live jobWorker lane stats.
+	rrReady := httptest.NewRecorder()
+	h.ServeHTTP(rrReady, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if rrReady.Code != http.StatusOK || !strings.Contains(rrReady.Body.String(), `"slots":2`) || !strings.Contains(rrReady.Body.String(), `"queued":`) {
+		t.Fatalf("readyz = %d %s", rrReady.Code, rrReady.Body.String())
+	}
+
+	// 3. GET /api/v1/dashboard returns real stats, nextRun, recentImported, recentFailed.
+	rrDash := reqDo(http.MethodGet, "/api/v1/dashboard", nil)
+	var dash struct {
+		Stats struct {
+			ImportedRecently   int `json:"importedRecently"`
+			ImportedPreviously int `json:"importedPreviously"`
+		} `json:"stats"`
+		NextRun        *struct{ ID, At string } `json:"nextRun"`
+		RecentImported []struct{ ID string }    `json:"recentImported"`
+		RecentFailed   []struct{ ID string }    `json:"recentFailed"`
+	}
+	if rrDash.Code != http.StatusOK || json.Unmarshal(rrDash.Body.Bytes(), &dash) != nil {
+		t.Fatalf("dashboard = %d %s", rrDash.Code, rrDash.Body.String())
+	}
+	if dash.Stats.ImportedRecently != 1 || dash.Stats.ImportedPreviously != 2 || dash.NextRun == nil || len(dash.RecentImported) != 1 || dash.RecentImported[0].ID != "ord_ok" || len(dash.RecentFailed) != 1 || dash.RecentFailed[0].ID != "ord_fail" {
+		t.Fatalf("unexpected dashboard payload: %+v raw=%s", dash, rrDash.Body.String())
+	}
+
+	// 4. STRM generate creates only missing, skips existing & outside-root; rebuild re-signs existing.
+	rrGen := reqDo(http.MethodPost, "/api/v1/system/strm/generate", map[string]any{})
+	var syncRes struct{ Written, Skipped, Failed int }
+	if rrGen.Code != http.StatusOK || json.Unmarshal(rrGen.Body.Bytes(), &syncRes) != nil || syncRes.Written != 1 || syncRes.Skipped != 2 || syncRes.Failed != 0 {
+		t.Fatalf("strm generate = %d %s", rrGen.Code, rrGen.Body.String())
+	}
+	if b, _ := os.ReadFile(existingSTRM); string(b) != "old-content" {
+		t.Fatalf("generate overwrote existing strm: %q", string(b))
+	}
+	if b, _ := os.ReadFile(missingSTRM); !strings.Contains(string(b), "pickcode=pc2") {
+		t.Fatalf("generate did not write signed missing strm: %q", string(b))
+	}
+	if _, statErr := os.Stat(outsideSTRM); !os.IsNotExist(statErr) {
+		t.Fatalf("generate wrote outside localMediaRoot")
+	}
+
+	rrReb := reqDo(http.MethodPost, "/api/v1/system/strm/rebuild", map[string]any{})
+	if rrReb.Code != http.StatusOK || json.Unmarshal(rrReb.Body.Bytes(), &syncRes) != nil || syncRes.Written != 2 || syncRes.Skipped != 1 || syncRes.Failed != 0 {
+		t.Fatalf("strm rebuild = %d %s", rrReb.Code, rrReb.Body.String())
+	}
+	if b, _ := os.ReadFile(existingSTRM); !strings.Contains(string(b), "pickcode=pc1") {
+		t.Fatalf("rebuild did not re-sign existing strm: %q", string(b))
+	}
+
+	// Shadow mode blocks STRM generate/rebuild.
+	srv.AttachOrchestrator(orchestrator.New(ds, jc, nil, nil, orchestrator.Config{ShadowMode: true}))
+	if rr := reqDo(http.MethodPost, "/api/v1/system/strm/generate", map[string]any{}); rr.Code != http.StatusConflict {
+		t.Fatalf("shadow generate = %d, want 409", rr.Code)
 	}
 }

@@ -366,15 +366,18 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 		workCtx.MediaType = mediaType
 	}
 
-	// Filter to live 115 share links not in negative cache.
+	// Filter to live 115 share links (preferred) followed by magnet/ed2k offline fallbacks.
 	shareHits := make([]pansou.ResourceHit, 0, len(candidates))
+	offlineHits := make([]pansou.ResourceHit, 0)
 	seenLinks := make(map[string]bool)
 	for _, h := range candidates {
 		link := strings.TrimSpace(h.Link)
 		if link == "" || seenLinks[link] {
 			continue
 		}
-		if !isPan115ShareLink(link, h.LinkType) {
+		isShare := isPan115ShareLink(link, h.LinkType)
+		isOffline := isOfflineDownloadLink(link, h.LinkType)
+		if !isShare && !isOffline {
 			continue
 		}
 		if !o.sourceStillAllowed(ctx, h, workCtx.Title) {
@@ -390,8 +393,13 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 			}
 		}
 		seenLinks[link] = true
-		shareHits = append(shareHits, h)
+		if isShare {
+			shareHits = append(shareHits, h)
+		} else {
+			offlineHits = append(offlineHits, h)
+		}
 	}
+	shareHits = append(shareHits, offlineHits...)
 	if len(shareHits) == 0 {
 		return 0, nil
 	}
@@ -619,6 +627,21 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 			}
 		}
 
+		acqMode := storage.AcquireShareReceive
+		if !isPan115ShareLink(hit.Link, hit.LinkType) && isOfflineDownloadLink(hit.Link, hit.LinkType) {
+			acqMode = storage.AcquireOfflineDownload
+		}
+		var requireExact func(context.Context) (bool, error)
+		if acqMode == storage.AcquireShareReceive {
+			requireExact = func(cbCtx context.Context) (bool, error) {
+				var held bool
+				// Whole shares can contain off-scope seasons of the same work.
+				// A new subscription ID, inventory change or renamed episode ID
+				// cannot erase the original unresolved external evidence.
+				err := o.store.Core.ReadDB().QueryRowContext(cbCtx, `SELECT EXISTS(SELECT 1 FROM historical_episode_protection WHERE work_id=?)`, workCtx.WorkID).Scan(&held)
+				return held, err
+			}
+		}
 		// Persist per-episode receipt immediately, but defer claiming task
 		// success until the executor has finished the root/cleanup fence.
 		persisted := map[string]pipeline.DeliveredEpisode{}
@@ -665,26 +688,19 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 				}
 				return o.recordReceiveBoundary(c, transferID, deps.AccountBinding, hit.Link, workCtx.WorkID, targets, manual.Files)
 			},
-			TransferID:     transferID,
-			IdempotencyKey: idemKey,
-			Lane:           pipeLane,
-			SourceOrigin:   hit.Source,
-			Mode:           storage.AcquireShareReceive,
-			SourceURL:      hit.Link,
-			AccessCode:     hit.Password,
-			WorkCtx:        workCtx,
-			Targets:        targets,
-			RecycleDirPath: recycleRoot,
-			PlayBaseURL:    deps.PlayBaseURL,
-			STRMURLBuilder: strmBuilder,
-			RequireExactShareFiles: func(cbCtx context.Context) (bool, error) {
-				var held bool
-				// Whole shares can contain off-scope seasons of the same work.
-				// A new subscription ID, inventory change or renamed episode ID
-				// cannot erase the original unresolved external evidence.
-				err := o.store.Core.ReadDB().QueryRowContext(cbCtx, `SELECT EXISTS(SELECT 1 FROM historical_episode_protection WHERE work_id=?)`, workCtx.WorkID).Scan(&held)
-				return held, err
-			},
+			TransferID:             transferID,
+			IdempotencyKey:         idemKey,
+			Lane:                   pipeLane,
+			SourceOrigin:           hit.Source,
+			Mode:                   acqMode,
+			SourceURL:              hit.Link,
+			AccessCode:             hit.Password,
+			WorkCtx:                workCtx,
+			Targets:                targets,
+			RecycleDirPath:         recycleRoot,
+			PlayBaseURL:            deps.PlayBaseURL,
+			STRMURLBuilder:         strmBuilder,
+			RequireExactShareFiles: requireExact,
 			ValidateTarget: func(cbCtx context.Context, target pipeline.EpisodeOrderTarget) error {
 				if err := o.pendingVersionRestore(cbCtx); err != nil {
 					return err
@@ -927,7 +943,16 @@ func isPan115ShareLink(link, linkType string) bool {
 		return true
 	}
 	lower := strings.ToLower(link)
-	return strings.Contains(lower, "115.com/s/") || strings.Contains(lower, "115cdn.com/s/") || strings.HasPrefix(lower, "code115://")
+	return strings.Contains(lower, "115.com/s/") || strings.Contains(lower, "115cdn.com/s/") || strings.Contains(lower, "anxia.com/s/") || strings.HasPrefix(lower, "code115://")
+}
+
+func isOfflineDownloadLink(link, linkType string) bool {
+	lt := strings.ToLower(strings.TrimSpace(linkType))
+	if lt == "magnet" || lt == "ed2k" {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(link))
+	return strings.HasPrefix(lower, "magnet:?") || strings.HasPrefix(lower, "ed2k://")
 }
 
 func (o *Orchestrator) loadEpisodeCoords(ctx context.Context, workID string, epIDs []string) []episodeCoord {
@@ -1074,7 +1099,7 @@ func (o *Orchestrator) eligibleMissingEpisode(ctx context.Context, subID, workID
  SELECT EXISTS(SELECT 1 FROM media_episode e JOIN subscription s ON s.work_id=e.work_id AND s.status='active'
  JOIN media_work w ON w.id=e.work_id
  WHERE s.id=? AND e.id=? AND e.work_id=? AND (w.media_type='movie' OR (`+pipeline.MatchesScopeSQL+`))
- AND `+pipeline.ValidAirDateSQL+` AND e.air_date<=? AND NOT `+pipeline.HistoricalHoldSQL+`
+ AND `+pipeline.EligibleAirDateSQL+` AND NOT `+pipeline.HistoricalHoldSQL+`
  AND NOT EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status IN ('active','unverified')))
  `, subID, episodeID, workID, pipeline.SubscriptionToday()).Scan(&ok)
 	return err == nil && ok

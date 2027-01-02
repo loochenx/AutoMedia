@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -15,6 +17,8 @@ import (
 
 	"automedia/internal/adapter/feedsource"
 	"automedia/internal/adapter/pan115"
+	"automedia/internal/adapter/strm"
+	"automedia/internal/proxy"
 	"automedia/internal/runtime/orchestrator"
 )
 
@@ -81,8 +85,8 @@ func (s *Server) registerV6IntegrationRoutes() {
 	s.registerQuarantineRoutes()
 	s.mux.HandleFunc("GET /api/v1/system/strm/orphans", s.withV6Auth(s.handleV6StrmOrphansList))
 	s.mux.HandleFunc("POST /api/v1/system/strm/orphans/delete", s.withV6Auth(s.handleV6StrmOrphansDelete))
-	s.mux.HandleFunc("POST /api/v1/system/strm/generate", s.withV6Auth(s.handleV6Drive115ShadowBlocked("全量生成 STRM")))
-	s.mux.HandleFunc("POST /api/v1/system/strm/rebuild", s.withV6Auth(s.handleV6Drive115ShadowBlocked("重建 STRM")))
+	s.mux.HandleFunc("POST /api/v1/system/strm/generate", s.withV6Auth(s.handleV6StrmSync(false)))
+	s.mux.HandleFunc("POST /api/v1/system/strm/rebuild", s.withV6Auth(s.handleV6StrmSync(true)))
 }
 
 // --- Account Update ---
@@ -876,4 +880,113 @@ func (s *Server) handleV6StrmOrphansDelete(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	WriteJSON(w, http.StatusConflict, map[string]any{"detail": "仅支持只读预演，不能证明归属的文件不会删除", "deleted": 0, "rejected": req.Paths})
+}
+
+func (s *Server) handleV6StrmSync(rebuild bool) http.HandlerFunc {
+	mode := "generate"
+	actionLabel := "全量生成 STRM"
+	if rebuild {
+		mode = "rebuild"
+		actionLabel = "重建 STRM"
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.isShadowMode() {
+			s.logEvent("warning", "shadow", fmt.Sprintf("影子模式已拦截 %s", actionLabel))
+			WriteJSON(w, http.StatusConflict, map[string]string{
+				"detail": fmt.Sprintf("影子只读模式未启用%s", actionLabel),
+			})
+			return
+		}
+		if s.store == nil || s.store.Core == nil {
+			WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "数据库暂不可用"})
+			return
+		}
+		localRoot := strings.TrimSpace(s.effectiveConfig.String("localMediaRoot"))
+		redirectBase := strings.TrimRight(strings.TrimSpace(s.effectiveConfig.String("redirectBaseURL")), "/")
+		driveID := strings.TrimSpace(s.effectiveConfig.String("pan115DriveId"))
+		keyPath := strings.TrimSpace(s.assetGrant.keyPath)
+		if localRoot == "" || redirectBase == "" || driveID == "" || keyPath == "" {
+			WriteJSON(w, http.StatusConflict, map[string]string{"detail": "本地媒体目录、播放地址、账号或签名密钥未就绪"})
+			return
+		}
+		key, err := proxy.LoadSigningKey(keyPath)
+		if err != nil || len(key) < 32 {
+			WriteJSON(w, http.StatusConflict, map[string]string{"detail": "STRM 签名密钥不可用"})
+			return
+		}
+		rootClean := filepath.Clean(localRoot)
+		rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), `
+			SELECT id, COALESCE(remote_path, ''), COALESCE(strm_path, ''), COALESCE(provider_meta_json, '{}')
+			FROM media_asset
+			WHERE status = 'active'
+		`)
+		if err != nil {
+			WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": "读取媒体库资产失败"})
+			return
+		}
+		type assetRow struct {
+			id, remotePath, strmPath, metaJSON string
+		}
+		var assets []assetRow
+		for rows.Next() {
+			var a assetRow
+			if rows.Scan(&a.id, &a.remotePath, &a.strmPath, &a.metaJSON) == nil {
+				assets = append(assets, a)
+			}
+		}
+		rows.Close()
+
+		written, skipped, failed := 0, 0, 0
+		for _, a := range assets {
+			if a.remotePath == "" || a.strmPath == "" || !filepath.IsAbs(a.strmPath) {
+				skipped++
+				continue
+			}
+			cleanSTRM := filepath.Clean(a.strmPath)
+			rel, rErr := filepath.Rel(rootClean, cleanSTRM)
+			if rErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+				skipped++
+				continue
+			}
+			var meta map[string]any
+			_ = json.Unmarshal([]byte(a.metaJSON), &meta)
+			pickcode, _ := meta["pickcode"].(string)
+			if strings.TrimSpace(pickcode) == "" {
+				pickcode, _ = meta["pick_code"].(string)
+			}
+			pickcode = strings.TrimSpace(pickcode)
+			if pickcode == "" {
+				skipped++
+				continue
+			}
+			if !rebuild {
+				if _, statErr := os.Stat(cleanSTRM); statErr == nil {
+					skipped++
+					continue
+				}
+			}
+			playURL, bErr := proxy.BuildSTRMURL(redirectBase, a.remotePath, pickcode, driveID, key)
+			if bErr != nil {
+				failed++
+				continue
+			}
+			var wErr error
+			if rebuild {
+				wErr = strm.ReplaceAtomic(rootClean, cleanSTRM, playURL)
+			} else {
+				wErr = strm.WriteAtomic(cleanSTRM, playURL)
+			}
+			if wErr != nil {
+				failed++
+				continue
+			}
+			written++
+		}
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"mode":    mode,
+			"written": written,
+			"skipped": skipped,
+			"failed":  failed,
+		})
+	}
 }
