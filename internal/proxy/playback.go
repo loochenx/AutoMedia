@@ -226,7 +226,9 @@ func (p *PlaybackProxy) resolveDirectLink(ctx context.Context, fileID, userAgent
 		err = errPlaybackShadow
 	}
 	if err != nil {
-		p.nextResolve = time.Now().Add(playbackFailureCooldown)
+		if !errors.Is(err, pan115.ErrFileGone) {
+			p.nextResolve = time.Now().Add(playbackFailureCooldown)
+		}
 		if p.coord.State().Open {
 			clear(p.cache)
 		}
@@ -260,6 +262,8 @@ func playbackUnavailable(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errPlaybackUA):
 		writeJSONError(w, http.StatusBadRequest, "播放请求缺少有效客户端标识")
+	case errors.Is(err, pan115.ErrFileGone):
+		writeJSONError(w, http.StatusNotFound, "网盘文件已不存在")
 	case errors.Is(err, errPlaybackBusy), errors.Is(err, pan115.ErrCircuitOpen), errors.Is(err, pan115.ErrRiskControl), errors.Is(err, pan115.ErrAuthExpired), errors.Is(err, errPlaybackShadow):
 		w.Header().Set("Retry-After", "60")
 		writeJSONError(w, http.StatusServiceUnavailable, "暂不可解析播放链接")

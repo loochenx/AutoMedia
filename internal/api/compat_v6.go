@@ -159,6 +159,7 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("GET /api/v1/drives/115/risk-status", s.withV6Auth(s.handleV6DrivesRiskStatus))
 	s.registerV6TelegramRoutes()
 	s.registerDisabledRecovery()
+	s.registerRecoveryFenceRoutes()
 	s.registerV6IntegrationRoutes()
 	s.mux.HandleFunc("GET /api/v1/resources", s.withV6Auth(s.handleV6ResourcesList))
 	s.mux.HandleFunc("GET /api/v1/resources/stats", s.withV6Auth(s.handleV6ResourcesStats))

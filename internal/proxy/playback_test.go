@@ -2,6 +2,8 @@ package proxy
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -148,5 +150,69 @@ func TestV6SignedRedirectCompatibility(t *testing.T) {
 	}
 	if sp.calls.Load() != 1 {
 		t.Fatalf("expected 1 DirectLink call across HEAD+GET, got %d", sp.calls.Load())
+	}
+}
+
+type errStubProvider struct {
+	calls atomic.Int32
+	err   error
+}
+
+func (e *errStubProvider) Name() string                                      { return "err-stub" }
+func (e *errStubProvider) EnsureDir(context.Context, string) (string, error) { return "", nil }
+func (e *errStubProvider) ListRecursive(context.Context, string) ([]storage.RemoteFile, error) {
+	return nil, nil
+}
+func (e *errStubProvider) MoveAndRename(context.Context, string, string, string) error { return nil }
+func (e *errStubProvider) DeleteDir(context.Context, string) error                     { return nil }
+func (e *errStubProvider) DirectLink(_ context.Context, fileID string) (string, error) {
+	e.calls.Add(1)
+	if fileID == "gone-1" {
+		return "", fmt.Errorf("%w: 文件不存在", pan115.ErrFileGone)
+	}
+	if e.err != nil {
+		return "", e.err
+	}
+	return "/stream/" + fileID, nil
+}
+
+func TestPlaybackProxyErrFileGoneReturns404WithoutCooldown(t *testing.T) {
+	sp := &errStubProvider{}
+	px := NewPlaybackProxy(sp, pan115.NewCoordinator(0, nil), 5*time.Minute)
+
+	req1 := httptest.NewRequest(http.MethodGet, "/proxy/play/gone-1", nil)
+	req1.Header.Set("User-Agent", "fixture")
+	rec1 := httptest.NewRecorder()
+	px.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusNotFound {
+		t.Fatalf("gone file status = %d, want 404 (body=%s)", rec1.Code, rec1.Body.String())
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "/proxy/play/alive-2", nil)
+	req2.Header.Set("User-Agent", "fixture")
+	rec2 := httptest.NewRecorder()
+	px.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusFound || rec2.Header().Get("Location") != "/stream/alive-2" {
+		t.Fatalf("subsequent alive file blocked by cooldown: status=%d loc=%q body=%s", rec2.Code, rec2.Header().Get("Location"), rec2.Body.String())
+	}
+	if sp.calls.Load() != 2 {
+		t.Fatalf("expected 2 DirectLink calls, got %d", sp.calls.Load())
+	}
+
+	// Non-ErrFileGone error still triggers account-wide cooldown.
+	sp.err = errors.New("temporary failure")
+	req3 := httptest.NewRequest(http.MethodGet, "/proxy/play/err-3", nil)
+	req3.Header.Set("User-Agent", "fixture")
+	rec3 := httptest.NewRecorder()
+	px.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusBadGateway {
+		t.Fatalf("generic error status = %d, want 502", rec3.Code)
+	}
+	req4 := httptest.NewRequest(http.MethodGet, "/proxy/play/err-4", nil)
+	req4.Header.Set("User-Agent", "fixture")
+	rec4 := httptest.NewRecorder()
+	px.ServeHTTP(rec4, req4)
+	if rec4.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected cooldown 503 after generic error, got %d", rec4.Code)
 	}
 }

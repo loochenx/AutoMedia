@@ -142,3 +142,56 @@ func TestSelectedShareReceivePostsOnlySnapshotLeafIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestReadSharePaginatesNonStrictOnly(t *testing.T) {
+	var offsets []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/share/snap" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		off := r.URL.Query().Get("offset")
+		offsets = append(offsets, off)
+		list := make([]map[string]any, 0, 100)
+		if off == "0" {
+			for i := 0; i < 100; i++ {
+				list = append(list, map[string]any{"fid": 1000 + i, "n": "EP.mkv"})
+			}
+		} else {
+			for i := 0; i < 25; i++ {
+				list = append(list, map[string]any{"fid": 2000 + i, "n": "EP.mkv"})
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"state":      true,
+			"share_code": "paged",
+			"cid":        0,
+			"data": map[string]any{
+				"shareCode": "paged",
+				"offset":    0,
+				"count":     125,
+				"list":      list,
+			},
+		})
+	}))
+	defer srv.Close()
+
+	c := NewClient(ClientConfig{WebAPIBase: srv.URL}, NewCoordinator(0, nil))
+	snap, err := c.readShare(context.Background(), storage.AcquireRequest{SourceURL: "code115://paged"}, false)
+	if err != nil {
+		t.Fatalf("non-strict readShare: %v", err)
+	}
+	ids := extractShareRootIDs(snap)
+	if len(ids) != 125 || len(offsets) != 2 || offsets[0] != "0" || offsets[1] != "100" {
+		t.Fatalf("expected 125 items across 2 pages, got len=%d offsets=%v", len(ids), offsets)
+	}
+
+	offsets = nil
+	_, err = c.readShare(context.Background(), storage.AcquireRequest{SourceURL: "code115://paged"}, true)
+	if err != nil {
+		t.Fatalf("strict readShare: %v", err)
+	}
+	if len(offsets) != 1 || offsets[0] != "0" {
+		t.Fatalf("strict readShare must only fetch first snapshot, got offsets=%v", offsets)
+	}
+}

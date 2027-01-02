@@ -108,3 +108,96 @@ func TestGoldenFixturesResolver(t *testing.T) {
 		}
 	})
 }
+
+func TestNumberOnlyFilenamePositiveAndNegative(t *testing.T) {
+	positives := []string{
+		"S01E01.DDP5.1.Atmos.10bit.CHS-WEB.mkv",
+		"EP05.2160p.WEB-DL.AV1.mkv",
+		"第12集.1080p.mkv",
+		"[08].1080p.flac.mkv",
+	}
+	for _, name := range positives {
+		if !NumberOnlyFilename(name) {
+			t.Errorf("expected NumberOnlyFilename(%q) = true", name)
+		}
+	}
+	negatives := []string{
+		"01.mkv",
+		"1.mp4",
+		"001.1080p.HEVC.AAC-Group.mkv",
+		"Other Show S01E01.mkv",
+		"2024.mkv",
+		"1999.1080p.mkv",
+		"2026.WEB-DL.mkv",
+		"1080p.mkv",
+		"Movie.2024.1080p.mkv",
+		"01 Extra Feature.mkv",
+	}
+	for _, name := range negatives {
+		if NumberOnlyFilename(name) {
+			t.Errorf("expected NumberOnlyFilename(%q) = false", name)
+		}
+	}
+}
+
+func TestBareEpisodeFilenameAndParentResolution(t *testing.T) {
+	for name, wantEp := range map[string]int{
+		"01.mkv":                       1,
+		"1.mp4":                        1,
+		"001.1080p.HEVC.AAC-Group.mkv": 1,
+	} {
+		ep, ok := BareEpisodeFilename(name)
+		if !ok || ep != wantEp {
+			t.Errorf("BareEpisodeFilename(%q) = (%d, %v), want (%d, true)", name, ep, ok, wantEp)
+		}
+	}
+	for _, name := range []string{"2024.mkv", "1999.1080p.mkv", "00.mkv", "Other Show 01.mkv"} {
+		if ep, ok := BareEpisodeFilename(name); ok {
+			t.Errorf("BareEpisodeFilename(%q) = (%d, true), want false", name, ep)
+		}
+	}
+
+	season2 := 2
+	zangHai := WorkContext{WorkID: "tv:1001", PrimaryTMDBID: 1001, Title: "藏海传", MediaType: "tv"}
+	if got := ResolveParentWithBareEpisode(zangHai, "pansou", "/藏海传", "01.mkv"); !got.Matched || got.CanonicalEpisodeID != "tv:1001:S01E01" {
+		t.Fatalf("/藏海传/01.mkv got %+v", got)
+	}
+	if got := ResolveParentWithBareEpisode(zangHai, "pansou", "/藏海传", "2024.mkv"); got.Matched {
+		t.Fatalf("year filename must not match: %+v", got)
+	}
+	if got := ResolveParentWithBareEpisode(zangHai, "pansou", "/其他剧", "01.mkv"); got.Matched {
+		t.Fatalf("competing title must not match: %+v", got)
+	}
+
+	show := WorkContext{WorkID: "tv:1002", PrimaryTMDBID: 1002, Title: "剧名", MediaType: "tv"}
+	if got := ResolveParentWithBareEpisode(show, "pansou", "/剧名/Season 2", "05.1080p.HEVC.AAC-HDS.mkv"); !got.Matched || got.CanonicalEpisodeID != "tv:1002:S02E05" {
+		t.Fatalf("/剧名/Season 2/05 got %+v", got)
+	}
+
+	ntxs := WorkContext{
+		WorkID:        "tv:235000",
+		PrimaryTMDBID: 235000,
+		Title:         "逆天邪神",
+		MediaType:     "tv",
+		Anchors: []ExternalAnchor{{
+			ID: "anc-douban", PrimaryWorkID: "tv:235000", Provider: ProviderDouban,
+			ExternalID: "36838657", Title: "逆天邪神年番1", MappedSeason: &season2, Active: true,
+		}},
+	}
+	if got := ResolveParentWithBareEpisode(ntxs, "tg:guoman", "/逆天邪神年番1", "05.mkv"); !got.Matched || got.CanonicalEpisodeID != "tv:235000:S02E05" {
+		t.Fatalf("douban anchor bare ep got %+v", got)
+	}
+
+	wanmei := WorkContext{
+		WorkID: "tv:124000", PrimaryTMDBID: 124000, Title: "完美世界", MediaType: "tv",
+		Siblings: []SiblingEntry{{SiblingTMDBID: 999001, Title: "完美世界合集篇", Marker: "合集篇", Role: SiblingBlocked}},
+	}
+	if got := ResolveParentWithBareEpisode(wanmei, "tg:guoman", "/完美世界合集篇", "01.mkv"); got.Matched {
+		t.Fatalf("blocked sibling must reject bare ep: %+v", got)
+	}
+
+	movie := WorkContext{WorkID: "movie:555", PrimaryTMDBID: 555, Title: "电影", MediaType: "movie"}
+	if got := ResolveParentWithBareEpisode(movie, "pansou", "/电影", "01.mkv"); got.Matched {
+		t.Fatalf("movie work must reject bare ep: %+v", got)
+	}
+}

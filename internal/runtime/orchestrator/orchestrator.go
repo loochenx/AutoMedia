@@ -512,16 +512,16 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 			return err
 		}
 	}
-	var workID, title, mediaType, subStatus, qualityPolicyJSON, sourcePolicyJSON string
+	var workID, title, originalTitle, mediaType, subStatus, qualityPolicyJSON, sourcePolicyJSON string
 	var tmdbID int
 	var year, seasonNum sql.NullInt64
 	err := o.store.Core.ReadDB().QueryRowContext(ctx, `
-		SELECT s.work_id, w.title, w.media_type, w.primary_tmdb_id, w.year,
+		SELECT s.work_id, w.title, COALESCE(w.original_title, ''), w.media_type, w.primary_tmdb_id, w.year,
 		       s.status, s.season_number, COALESCE(s.quality_policy_json, ''), COALESCE(s.source_pref_json,'')
 		FROM subscription s
 		JOIN media_work w ON w.id = s.work_id
 		WHERE s.id = ?
-	`, subID).Scan(&workID, &title, &mediaType, &tmdbID, &year, &subStatus, &seasonNum, &qualityPolicyJSON, &sourcePolicyJSON)
+	`, subID).Scan(&workID, &title, &originalTitle, &mediaType, &tmdbID, &year, &subStatus, &seasonNum, &qualityPolicyJSON, &sourcePolicyJSON)
 	if err != nil {
 		_ = o.markJobStatus(ctx, jobID, "failed", "subscription not found: "+err.Error(), nil)
 		return err
@@ -670,14 +670,19 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 	sampleHits := make([]string, 0, 3)
 	matchedResources := make([]pansou.ResourceHit, 0)
 	packResources := make([]pansou.ResourceHit, 0)
+	wantedSet := make(map[string]bool, len(planned))
+	for _, ep := range planned {
+		wantedSet[ep.CanonicalEpisodeID] = true
+	}
 	workCtx := identity.WorkContext{
 		WorkID:        workID,
 		PrimaryTMDBID: tmdbID,
 		Title:         title,
+		OriginalTitle: originalTitle,
 		MediaType:     mediaType,
 		Year:          int(year.Int64),
-		Siblings:      o.loadBlockedSiblings(ctx, workID),
 	}
+	o.loadWorkIdentityContext(ctx, &workCtx)
 	if scope.selected != nil {
 		matchedResources = append(matchedResources, *scope.selected)
 	} else if len(planned) > 0 && (!o.cfg.ShadowMode || o.SourceAvailable(ctx) || triggerSource == "prewarm") || triggerSource == "prewarm" && scope.episodes == nil {
@@ -745,10 +750,12 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 				blocked := strings.HasPrefix(res.Reason, "blocked_sibling") || res.Reason == "conflicting_source_identity"
 				if !dead {
 					if res.Matched {
-						matchedHits++
-						matchedResources = append(matchedResources, h)
-						if len(sampleHits) < 3 {
-							sampleHits = append(sampleHits, fmt.Sprintf("[%s] %s（%s）", h.Source, h.Title, pref.explain(h)))
+						if len(wantedSet) == 0 || wantedSet[res.CanonicalEpisodeID] {
+							matchedHits++
+							matchedResources = append(matchedResources, h)
+							if len(sampleHits) < 3 {
+								sampleHits = append(sampleHits, fmt.Sprintf("[%s] %s（%s）", h.Source, h.Title, pref.explain(h)))
+							}
 						}
 					} else if blocked {
 						blockedHits++
@@ -788,7 +795,14 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 	}
 
 	// 4. Production write-side auto-chase loop (skipped in shadow mode and on read-only prewarm).
-	chaseCandidates := append(matchedResources, packResources...)
+	chaseCandidates := make([]pansou.ResourceHit, 0, len(matchedResources)+len(packResources))
+	if len(planned) > 1 && len(packResources) > 0 {
+		chaseCandidates = append(chaseCandidates, packResources...)
+		chaseCandidates = append(chaseCandidates, matchedResources...)
+	} else {
+		chaseCandidates = append(chaseCandidates, matchedResources...)
+		chaseCandidates = append(chaseCandidates, packResources...)
+	}
 	if chaseErr == nil && !o.cfg.ShadowMode && triggerSource != "prewarm" && len(planned) > 0 && len(chaseCandidates) > 0 {
 		o.sourceMu.Lock()
 		if *o.sourceProtectionFailed {
@@ -964,6 +978,93 @@ func (o *Orchestrator) persistDiscoveredResources(ctx context.Context, workID, w
 		}
 		return nil
 	})
+}
+
+func (o *Orchestrator) loadWorkIdentityContext(ctx context.Context, w *identity.WorkContext) {
+	if o == nil || o.store == nil || o.store.Core == nil || w == nil || w.WorkID == "" {
+		return
+	}
+	w.Siblings = o.loadBlockedSiblings(ctx, w.WorkID)
+	w.Anchors = make([]identity.ExternalAnchor, 0)
+	if rows, err := o.store.Core.ReadDB().QueryContext(ctx, `
+		SELECT id, primary_work_id, provider, external_id, COALESCE(title, ''), COALESCE(aliases_json, '[]'),
+		       COALESCE(first_air_date, ''), episode_count, mapped_season
+		FROM work_external_anchor
+		WHERE primary_work_id = ? AND state = 'active'
+		ORDER BY id
+	`, w.WorkID); err == nil {
+		for rows.Next() {
+			var a identity.ExternalAnchor
+			var provider, aliasesJSON string
+			var epCount, mappedSeason sql.NullInt64
+			if rows.Scan(&a.ID, &a.PrimaryWorkID, &provider, &a.ExternalID, &a.Title, &aliasesJSON, &a.FirstAirDate, &epCount, &mappedSeason) != nil {
+				continue
+			}
+			a.Provider = identity.AnchorProvider(provider)
+			_ = json.Unmarshal([]byte(aliasesJSON), &a.Aliases)
+			if epCount.Valid {
+				v := int(epCount.Int64)
+				a.EpisodeCount = &v
+			}
+			if mappedSeason.Valid {
+				v := int(mappedSeason.Int64)
+				a.MappedSeason = &v
+			}
+			a.Active = true
+			w.Anchors = append(w.Anchors, a)
+		}
+		rows.Close()
+	}
+
+	w.Segments = make([]identity.NumberingSegment, 0)
+	if rows, err := o.store.Core.ReadDB().QueryContext(ctx, `
+		SELECT id, work_id, source_origin, source_season, source_ep_start, source_ep_end, target_season, target_ep_start
+		FROM numbering_segment_rule
+		WHERE work_id = ? AND state = 'active'
+		ORDER BY id
+	`, w.WorkID); err == nil {
+		for rows.Next() {
+			var seg identity.NumberingSegment
+			var srcSeason sql.NullInt64
+			if rows.Scan(&seg.ID, &seg.WorkID, &seg.SourceOrigin, &srcSeason, &seg.SourceEpStart, &seg.SourceEpEnd, &seg.TargetSeason, &seg.TargetEpStart) != nil {
+				continue
+			}
+			if srcSeason.Valid {
+				v := int(srcSeason.Int64)
+				seg.SourceSeason = &v
+			}
+			seg.Active = true
+			w.Segments = append(w.Segments, seg)
+		}
+		rows.Close()
+	}
+
+	w.Redirects = make(map[string]string)
+	if rows, err := o.store.Core.ReadDB().QueryContext(ctx, `
+		SELECT r.alias_provider, r.alias_external_id, r.alias_season, r.alias_episode, r.canonical_episode_id
+		FROM episode_redirect r
+		JOIN work_external_anchor a ON a.id = r.anchor_id
+		WHERE a.primary_work_id = ? AND a.state = 'active' AND r.state = 'active'
+	`, w.WorkID); err == nil {
+		for rows.Next() {
+			var aliasProvider, aliasExternalID, canonEpID string
+			var aliasSeason, aliasEp int
+			if rows.Scan(&aliasProvider, &aliasExternalID, &aliasSeason, &aliasEp, &canonEpID) != nil {
+				continue
+			}
+			prefix := aliasProvider
+			if aliasProvider == string(identity.ProviderTMDBAlias) {
+				if w.MediaType != "" {
+					prefix = w.MediaType
+				} else {
+					prefix = "tv"
+				}
+			}
+			key := identity.CanonicalEpisodeID(prefix+":"+aliasExternalID, identity.EpisodeCoord{Season: aliasSeason, Episode: aliasEp})
+			w.Redirects[key] = canonEpID
+		}
+		rows.Close()
+	}
 }
 
 func (o *Orchestrator) loadBlockedSiblings(ctx context.Context, workID string) []identity.SiblingEntry {

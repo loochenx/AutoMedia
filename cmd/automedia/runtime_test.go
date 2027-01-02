@@ -130,3 +130,54 @@ func TestExplicitBusinessProxyDoesNotConsultEnvironment(t *testing.T) {
 		}
 	}
 }
+
+func TestPlaybackUsesDirectClientNotConfiguredProxy(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.OpenDualStore(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close(ctx)
+
+	values, _ := json.Marshal(map[string]any{
+		"httpProxy":      "http://proxy.invalid:8083",
+		"pan115DriveId":  "drive-a",
+		"pan115Cookie":   "UID=1; CID=2; SEID=3",
+		"targetDir":      "/library",
+		"tempDir":        "/receive",
+		"recycleDir":     "/recycle",
+		"localMediaRoot": "/local",
+		"embyMediaRoot":  "/mounted",
+	})
+	if err := store.Core.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		_, e := tx.ExecContext(c, `INSERT INTO app_config(section,key,value_json,updated_at) VALUES ('runtime_settings','v7',?,'x')`, string(values))
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	registry := settings.New(store.Core)
+	boot, err := registry.Bootstrap(ctx, func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := buildRuntime(boot, "false", "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.panHTTP == nil || r.playbackHTTP == nil || r.panHTTP == r.playbackHTTP {
+		t.Fatal("expected distinct HTTP clients for pan115 ops and playback")
+	}
+	req := httptest.NewRequest(http.MethodGet, "https://proapi.115.com/app/chrome/downurl", nil)
+	panTr, ok := r.panHTTP.Transport.(*http.Transport)
+	if !ok || panTr.Proxy == nil {
+		t.Fatal("expected r.panHTTP to use configured proxy transport")
+	}
+	gotProxy, err := panTr.Proxy(req)
+	if err != nil || gotProxy == nil || gotProxy.Host != "proxy.invalid:8083" {
+		t.Fatalf("r.panHTTP proxy = %v err=%v, want proxy.invalid:8083", gotProxy, err)
+	}
+	pbTr, ok := r.playbackHTTP.Transport.(*http.Transport)
+	if !ok || pbTr.Proxy != nil {
+		t.Fatal("expected r.playbackHTTP to bypass proxy completely")
+	}
+}

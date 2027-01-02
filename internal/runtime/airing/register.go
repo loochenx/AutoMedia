@@ -155,15 +155,35 @@ func Register(ctx context.Context, store *db.SingleWriterPool, sub string, now t
 		return nil
 	})
 }
+// ResetChallengeStop clears persisted airing pacing fences and resets challenge rows back to pending.
+func ResetChallengeStop(ctx context.Context, store *db.SingleWriterPool) (int64, error) {
+	if store == nil {
+		return 0, sql.ErrConnDone
+	}
+	var resetRows int64
+	err := store.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(c, `DELETE FROM app_config WHERE section='airing_pacing' AND key IN ('challenge_stop','paused_until')`); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(c, `UPDATE airing_observation SET outcome='pending', due=0 WHERE outcome='challenge'`)
+		if err != nil {
+			return err
+		}
+		resetRows, _ = res.RowsAffected()
+		return nil
+	})
+	return resetRows, err
+}
+
 func insertEpisode(c context.Context, tx *sql.Tx, work string, v observedEpisode) error {
 	id := fmt.Sprintf("%s:S%02dE%02d", work, v.Season, v.Number)
 	_, err := tx.ExecContext(c, `INSERT INTO media_episode(id,work_id,season_number,episode_number,air_date,title,runtime_minutes)
  SELECT ?,?,?,?,?,?,NULLIF(max(?,0),0) WHERE NOT EXISTS(SELECT 1 FROM historical_episode_protection WHERE work_id=? AND (season_number=0 OR (season_number=? AND episode_number=?)))
  AND NOT EXISTS(SELECT 1 FROM media_asset WHERE work_id=? AND episode_id=? AND status IN ('active','unverified'))
  ON CONFLICT(work_id,season_number,episode_number) DO UPDATE SET
- air_date=CASE WHEN media_episode.air_date='' THEN excluded.air_date ELSE media_episode.air_date END,
+ air_date=CASE WHEN excluded.air_date!='' AND media_episode.air_date!=excluded.air_date THEN excluded.air_date ELSE media_episode.air_date END,
  title=CASE WHEN media_episode.title='' THEN excluded.title ELSE media_episode.title END,
  runtime_minutes=coalesce(media_episode.runtime_minutes,excluded.runtime_minutes)
- WHERE media_episode.id=excluded.id AND (media_episode.air_date='' OR (media_episode.title='' AND excluded.title!='') OR (media_episode.runtime_minutes IS NULL AND excluded.runtime_minutes IS NOT NULL))`, id, work, v.Season, v.Number, v.Date, v.Name, v.Runtime, work, v.Season, v.Number, work, id)
+ WHERE media_episode.id=excluded.id AND ((excluded.air_date!='' AND media_episode.air_date!=excluded.air_date) OR (media_episode.title='' AND excluded.title!='') OR (media_episode.runtime_minutes IS NULL AND excluded.runtime_minutes IS NOT NULL))`, id, work, v.Season, v.Number, v.Date, v.Name, v.Runtime, work, v.Season, v.Number, work, id)
 	return err
 }

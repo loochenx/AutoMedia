@@ -484,6 +484,44 @@ func (c *Client) readShare(ctx context.Context, req storage.AcquireRequest, stri
 	if strict && (!selectedSnapshotBound(snap, shareCode, receiveCode) || !selectedSnapshotRootBound(snap)) {
 		return nil, storage.ErrShareSelectionUnproven
 	}
+	if !strict {
+		const pageSize = 100
+		const maxPages = 20
+		if dataMap, ok := snap["data"].(map[string]any); ok {
+			if firstList, ok := dataMap["list"].([]any); ok {
+				total := int64Field(dataMap, "count")
+				merged := append([]any(nil), firstList...)
+				lastLen := len(firstList)
+				for page := 1; page < maxPages && lastLen == pageSize && total > int64(len(merged)); page++ {
+					pageQ := url.Values{
+						"share_code":   {shareCode},
+						"receive_code": {receiveCode},
+						"cid":          {"0"},
+						"offset":       {strconv.Itoa(len(merged))},
+						"limit":        {strconv.Itoa(pageSize)},
+					}
+					nextSnap, pErr := c.doJSON(ctx, PriorityP05Express, http.MethodGet, c.cfg.WebAPIBase+"/share/snap?"+pageQ.Encode(), nil, nil)
+					if pErr != nil {
+						return nil, fmt.Errorf("%w: %w", ErrSharePreflight, pErr)
+					}
+					if !truthyState(nextSnap["state"]) {
+						return nil, classifyShareErr(nextSnap)
+					}
+					nextData, ok := nextSnap["data"].(map[string]any)
+					if !ok {
+						break
+					}
+					nextList, ok := nextData["list"].([]any)
+					if !ok || len(nextList) == 0 {
+						break
+					}
+					merged = append(merged, nextList...)
+					lastLen = len(nextList)
+				}
+				dataMap["list"] = merged
+			}
+		}
+	}
 	return snap, nil
 }
 

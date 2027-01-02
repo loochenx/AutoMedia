@@ -363,9 +363,9 @@ func (s *Server) handleV6SubscriptionHistory(w http.ResponseWriter, r *http.Requ
 	`, subID).Scan(&tmdbID)
 
 	rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
-		SELECT id, COALESCE(episode_id, ''), status, updated_at
+		SELECT id, COALESCE(canonical_episode_id, ''), status, updated_at
 		FROM acquisition_order
-		WHERE subscription_id = ?
+		WHERE trigger_ref_id = ? AND trigger_type = 'subscription'
 		ORDER BY updated_at DESC, id DESC
 		LIMIT ? OFFSET ?
 	`, subID, limit+1, offset)

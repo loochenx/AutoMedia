@@ -51,10 +51,12 @@ func (o *Orchestrator) schedule(ctx context.Context, key string) (Schedule, erro
 	return v, err
 }
 func (o *Orchestrator) runSchedules(ctx context.Context, now time.Time) error {
+	var errs []error
 	for _, key := range []string{"subscription.reconcile", "resource.refresh"} {
 		v, err := o.schedule(ctx, key)
 		if err != nil {
-			return err
+			errs = append(errs, err)
+			continue
 		}
 		if !v.Enabled {
 			continue
@@ -62,7 +64,8 @@ func (o *Orchestrator) runSchedules(ctx context.Context, now time.Time) error {
 		minute := now.Truncate(time.Minute)
 		next, err := NextRun(v.Cron, minute.Add(-time.Minute))
 		if err != nil {
-			return err
+			errs = append(errs, err)
+			continue
 		}
 		if !minute.Equal(next) {
 			continue
@@ -73,8 +76,11 @@ func (o *Orchestrator) runSchedules(ctx context.Context, now time.Time) error {
 			_, _, err = o.enqueueRefreshBatch(ctx, 5, "scheduled", minute.UTC().Format(time.RFC3339))
 		}
 		if err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return o.runInventorySchedules(ctx, now)
+	if err := o.runInventorySchedules(ctx, now); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }

@@ -2117,3 +2117,95 @@ func TestAgentPlaybackStatusInReadyzAndSystemStatus(t *testing.T) {
 		t.Fatalf("system/status agentPlayback = %#v", stAP)
 	}
 }
+
+func TestV6SubscriptionHistoryUsesCanonicalColumns(t *testing.T) {
+	ctx := context.Background()
+	ds, err := db.OpenDualStore(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close(ctx)
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	if err := ds.Core.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(c, `
+			INSERT INTO media_work(id, media_type, primary_tmdb_id, title, updated_at) VALUES('tv:9001', 'tv', 9001, '历史测试剧', ?);
+			INSERT INTO subscription(id, work_id, status, created_at, updated_at) VALUES('sub_hist', 'tv:9001', 'active', ?, ?);
+			INSERT INTO media_episode(id, work_id, season_number, episode_number, title) VALUES
+				('tv:9001:S01E01', 'tv:9001', 1, 1, '第1集'),
+				('tv:9001:S01E02', 'tv:9001', 1, 2, '第2集');
+		`, now, now, now)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ds.Runtime.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(c, `
+			INSERT INTO acquisition_order(id, work_id, canonical_episode_id, trigger_type, trigger_ref_id, stage, status, created_at, updated_at) VALUES
+				('ord_1', 'tv:9001', 'tv:9001:S01E01', 'subscription', 'sub_hist', 'deliver', 'succeeded', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+				('ord_2', 'tv:9001', 'tv:9001:S01E02', 'subscription', 'sub_hist', 'transfer', 'waiting_user', '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z');
+		`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewServer(lifecycle.NewManager(), NewSSEHub(), pan115.NewCoordinator(time.Millisecond, nil), "", "7.4.3-test")
+	attachTestConfig(t, srv, ds)
+	srv.AttachStore(ds)
+	h := srv.Handler()
+
+	loginBody, _ := json.Marshal(map[string]any{"username": "automedia", "password": "automedia"})
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginBody))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginRR := httptest.NewRecorder()
+	h.ServeHTTP(loginRR, loginReq)
+	if loginRR.Code != http.StatusOK {
+		t.Fatalf("login failed: %d %s", loginRR.Code, loginRR.Body.String())
+	}
+	cookies := loginRR.Result().Cookies()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/subscriptions/sub_hist/history?limit=1&offset=0", nil)
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("history status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var out struct {
+		Items []struct {
+			ID      string `json:"id"`
+			State   string `json:"state"`
+			Season  int    `json:"season"`
+			Episode int    `json:"episode"`
+		} `json:"items"`
+		NextOffset *int `json:"nextOffset"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Items) != 1 || out.Items[0].ID != "ord_2" || out.Items[0].Season != 1 || out.Items[0].Episode != 2 {
+		t.Fatalf("unexpected first page items: %+v", out.Items)
+	}
+	if out.NextOffset == nil || *out.NextOffset != 1 {
+		t.Fatalf("expected nextOffset=1, got %v", out.NextOffset)
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/subscriptions/sub_hist/history?limit=1&offset=1", nil)
+	for _, c := range cookies {
+		req2.AddCookie(c)
+	}
+	rr2 := httptest.NewRecorder()
+	h.ServeHTTP(rr2, req2)
+	if rr2.Code != http.StatusOK {
+		t.Fatalf("history page 2 status = %d, body = %s", rr2.Code, rr2.Body.String())
+	}
+	if err := json.Unmarshal(rr2.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Items) != 1 || out.Items[0].ID != "ord_1" || out.Items[0].Season != 1 || out.Items[0].Episode != 1 || out.NextOffset != nil {
+		t.Fatalf("unexpected second page: %+v next=%v", out.Items, out.NextOffset)
+	}
+}

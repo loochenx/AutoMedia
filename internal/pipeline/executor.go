@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path"
 	"path/filepath"
 	"sort"
@@ -584,6 +585,13 @@ func (e *Executor) deliverFiles(ctx context.Context, req BatchExecutionRequest, 
 				RawText:      f.Path,
 			})
 		}
+		if !resolved.Matched && resolved.Reason == "title_mismatch" && f.Path != "" && f.Path != f.Name {
+			if dir := path.Dir(f.Path); dir != "." && dir != "/" {
+				if bare := identity.ResolveParentWithBareEpisode(req.WorkCtx, req.SourceOrigin, dir, f.Name); bare.Matched {
+					resolved = bare
+				}
+			}
+		}
 		if req.ManualDecision != nil {
 			ep, ok := req.decidedCoordinate(ctx, f)
 			if !ok {
@@ -721,7 +729,10 @@ func (e *Executor) deliverFiles(ctx context.Context, req BatchExecutionRequest, 
 		}
 		if e.emby != nil && operationgate.Check(ctx) == nil {
 			if embyPath, mErr := e.paths.LocalSTRMToEmby(localSTRM); mErr == nil {
-				_ = e.emby.RefreshPath(ctx, embyPath)
+				if rErr := e.emby.RefreshPath(ctx, embyPath); rErr != nil {
+					slog.Warn("emby refresh failed", "path", embyPath, "error", rErr)
+					e.publish("emby.refresh_failed", map[string]any{"path": embyPath, "error": rErr.Error()})
+				}
 			}
 		}
 
