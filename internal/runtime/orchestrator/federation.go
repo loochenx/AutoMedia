@@ -124,27 +124,10 @@ func (o *Orchestrator) protectSource(ctx context.Context, key, version string, w
 	return errSourceProtection
 }
 
-// ResetSourceProtection clears persisted global/provider protection fences under sourceMu.
+// ResetSourceProtection is intentionally fail-closed. A bulk reset cannot
+// establish that a provider's Retry-After or challenge has actually ended.
 func (o *Orchestrator) ResetSourceProtection(ctx context.Context) error {
-	if o == nil || o.store == nil || o.store.Runtime == nil || o.sourceMu == nil || o.sourceProtectionFailed == nil {
-		return errors.New("资源来源服务未就绪")
-	}
-	for !o.sourceMu.TryLock() {
-		select {
-		case <-ctx.Done():
-			return ErrSourceBusy
-		case <-time.After(25 * time.Millisecond):
-		}
-	}
-	defer o.sourceMu.Unlock()
-	if err := o.store.Runtime.Write(ctx, func(c context.Context, tx *sql.Tx) error {
-		_, e := tx.ExecContext(c, `UPDATE source_poll_state SET retry_after=0, reason='' WHERE reason='provider_protection' OR source_key='global'`)
-		return e
-	}); err != nil {
-		return err
-	}
-	*o.sourceProtectionFailed = false
-	return nil
+	return errors.New("来源保护仍须遵守原有冷却时间及账号核验；不支持批量解除")
 }
 
 // ProbeExternalSource is an explicit connectivity test, not a discovery job.

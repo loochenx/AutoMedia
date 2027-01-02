@@ -366,18 +366,15 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 		workCtx.MediaType = mediaType
 	}
 
-	// Filter to live 115 share links (preferred) followed by magnet/ed2k offline fallbacks.
+	// Only verified 115 share mode may initiate external work until offline task receipts are supported.
 	shareHits := make([]pansou.ResourceHit, 0, len(candidates))
-	offlineHits := make([]pansou.ResourceHit, 0)
 	seenLinks := make(map[string]bool)
 	for _, h := range candidates {
 		link := strings.TrimSpace(h.Link)
 		if link == "" || seenLinks[link] {
 			continue
 		}
-		isShare := isPan115ShareLink(link, h.LinkType)
-		isOffline := isOfflineDownloadLink(link, h.LinkType)
-		if !isShare && !isOffline {
+		if isOfflineDownloadLink(link, h.LinkType) || !isPan115ShareLink(link, h.LinkType) {
 			continue
 		}
 		if !o.sourceStillAllowed(ctx, h, workCtx.Title) {
@@ -393,13 +390,8 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 			}
 		}
 		seenLinks[link] = true
-		if isShare {
-			shareHits = append(shareHits, h)
-		} else {
-			offlineHits = append(offlineHits, h)
-		}
+		shareHits = append(shareHits, h)
 	}
-	shareHits = append(shareHits, offlineHits...)
 	if len(shareHits) == 0 {
 		return 0, nil
 	}
@@ -628,19 +620,13 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 		}
 
 		acqMode := storage.AcquireShareReceive
-		if !isPan115ShareLink(hit.Link, hit.LinkType) && isOfflineDownloadLink(hit.Link, hit.LinkType) {
-			acqMode = storage.AcquireOfflineDownload
-		}
-		var requireExact func(context.Context) (bool, error)
-		if acqMode == storage.AcquireShareReceive {
-			requireExact = func(cbCtx context.Context) (bool, error) {
-				var held bool
-				// Whole shares can contain off-scope seasons of the same work.
-				// A new subscription ID, inventory change or renamed episode ID
-				// cannot erase the original unresolved external evidence.
-				err := o.store.Core.ReadDB().QueryRowContext(cbCtx, `SELECT EXISTS(SELECT 1 FROM historical_episode_protection WHERE work_id=?)`, workCtx.WorkID).Scan(&held)
-				return held, err
-			}
+		requireExact := func(cbCtx context.Context) (bool, error) {
+			var held bool
+			// Whole shares can contain off-scope seasons of the same work.
+			// A new subscription ID, inventory change or renamed episode ID
+			// cannot erase the original unresolved external evidence.
+			err := o.store.Core.ReadDB().QueryRowContext(cbCtx, `SELECT EXISTS(SELECT 1 FROM historical_episode_protection WHERE work_id=?)`, workCtx.WorkID).Scan(&held)
+			return held, err
 		}
 		// Persist per-episode receipt immediately, but defer claiming task
 		// success until the executor has finished the root/cleanup fence.

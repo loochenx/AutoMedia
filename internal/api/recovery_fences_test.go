@@ -36,7 +36,7 @@ func loginForFenceTest(t *testing.T, h http.Handler) ([]*http.Cookie, string) {
 	return rr.Result().Cookies(), out.CSRFToken
 }
 
-func TestRecoveryFenceResetAndReleaseUnknownRemote(t *testing.T) {
+func TestRecoveryFencesCannotBeReleasedWithoutScopedEvidence(t *testing.T) {
 	ctx := context.Background()
 	ds, err := db.OpenDualStore(ctx, t.TempDir())
 	if err != nil {
@@ -114,25 +114,25 @@ func TestRecoveryFenceResetAndReleaseUnknownRemote(t *testing.T) {
 		}
 	}
 
-	// 1. Airing fence reset
-	if rr := post("/api/v1/subscriptions/airing/reset", map[string]any{}, true); rr.Code != http.StatusOK {
+	// 1. Bulk reset cannot shorten provider cooldown or discard a challenge.
+	if rr := post("/api/v1/subscriptions/airing/reset", map[string]any{}, true); rr.Code != http.StatusConflict {
 		t.Fatalf("airing reset = %d %s", rr.Code, rr.Body.String())
 	}
 	var count int
-	if err := ds.Core.ReadDB().QueryRow(`SELECT COUNT(*) FROM app_config WHERE section='airing_pacing'`).Scan(&count); err != nil || count != 0 {
+	if err := ds.Core.ReadDB().QueryRow(`SELECT COUNT(*) FROM app_config WHERE section='airing_pacing'`).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("airing_pacing remaining = %d err=%v", count, err)
 	}
 	var outcome string
 	var due int64
-	if err := ds.Core.ReadDB().QueryRow(`SELECT outcome, due FROM airing_observation WHERE work_id='tv:700' AND season=1`).Scan(&outcome, &due); err != nil || outcome != "pending" || due != 0 {
+	if err := ds.Core.ReadDB().QueryRow(`SELECT outcome, due FROM airing_observation WHERE work_id='tv:700' AND season=1`).Scan(&outcome, &due); err != nil || outcome != "challenge" || due != 9999999999 {
 		t.Fatalf("airing_observation = %q due=%d err=%v", outcome, due, err)
 	}
 
-	// 2. Source protection reset
-	if rr := post("/api/v1/external-sources/protection/reset", map[string]any{}, true); rr.Code != http.StatusOK {
+	// 2. Bulk source reset cannot discard global or source-specific cooldowns.
+	if rr := post("/api/v1/external-sources/protection/reset", map[string]any{}, true); rr.Code != http.StatusConflict {
 		t.Fatalf("source protection reset = %d %s", rr.Code, rr.Body.String())
 	}
-	if err := ds.Runtime.ReadDB().QueryRow(`SELECT COUNT(*) FROM source_poll_state WHERE retry_after > 0 OR reason != ''`).Scan(&count); err != nil || count != 0 {
+	if err := ds.Runtime.ReadDB().QueryRow(`SELECT COUNT(*) FROM source_poll_state WHERE retry_after = 9999999999 AND reason = 'provider_protection'`).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("source_poll_state still fenced = %d err=%v", count, err)
 	}
 
@@ -146,7 +146,7 @@ func TestRecoveryFenceResetAndReleaseUnknownRemote(t *testing.T) {
 	if rr := post("/api/v1/tasks/ord_wrong/release-unknown-remote", map[string]any{"confirm": true, "reason": "not unknown"}, true); rr.Code != http.StatusConflict {
 		t.Fatalf("wrong state release = %d, want 409", rr.Code)
 	}
-	if rr := post("/api/v1/tasks/ord_unk/release-unknown-remote", map[string]any{"confirm": true, "reason": "已核对115无该文件"}, true); rr.Code != http.StatusOK {
+	if rr := post("/api/v1/tasks/ord_unk/release-unknown-remote", map[string]any{"confirm": true, "reason": "已核对115无该文件"}, true); rr.Code != http.StatusConflict {
 		t.Fatalf("valid release = %d %s", rr.Code, rr.Body.String())
 	}
 
@@ -155,20 +155,20 @@ func TestRecoveryFenceResetAndReleaseUnknownRemote(t *testing.T) {
 	if err := ds.Runtime.ReadDB().QueryRow(`SELECT status, failure_code, active_lock_key FROM acquisition_order WHERE id='ord_unk'`).Scan(&status, &failCode, &lock); err != nil {
 		t.Fatal(err)
 	}
-	if status != "cancelled" || failCode != "abandoned_by_user" || lock.Valid {
+	if status != "waiting_user" || failCode != "unknown_remote" || !lock.Valid || lock.String != "tv:700:S01E01" {
 		t.Fatalf("ord_unk after release: status=%q code=%q lock=%v", status, failCode, lock)
 	}
 	var soleState, soleCode, sharedState string
 	_ = ds.Runtime.ReadDB().QueryRow(`SELECT state, error_code FROM transfer_execution WHERE id='tr_sole'`).Scan(&soleState, &soleCode)
 	_ = ds.Runtime.ReadDB().QueryRow(`SELECT state FROM transfer_execution WHERE id='tr_shared'`).Scan(&sharedState)
-	if soleState != "failed" || soleCode != "abandoned_by_user" {
-		t.Fatalf("tr_sole = %q/%q, want failed/abandoned_by_user", soleState, soleCode)
+	if soleState != "unknown_remote" || soleCode != "unknown_remote" {
+		t.Fatalf("tr_sole = %q/%q, want preserved unknown_remote", soleState, soleCode)
 	}
 	if sharedState != "unknown_remote" {
 		t.Fatalf("tr_shared must remain unknown_remote while referenced by ord_other_unk, got %q", sharedState)
 	}
-	if err := ds.Runtime.ReadDB().QueryRow(`SELECT COUNT(*) FROM order_event WHERE order_id='ord_unk' AND event_type='unknown_remote_released'`).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("expected 1 order_event, got %d err=%v", count, err)
+	if err := ds.Runtime.ReadDB().QueryRow(`SELECT COUNT(*) FROM order_event WHERE order_id='ord_unk' AND event_type='unknown_remote_released'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("no release audit without release, got %d err=%v", count, err)
 	}
 
 	// Shadow mode blocks release-unknown-remote

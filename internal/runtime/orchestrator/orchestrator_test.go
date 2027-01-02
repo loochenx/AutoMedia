@@ -160,7 +160,9 @@ func TestLoadWorkIdentityContextPopulatesAnchorsSegmentsAndRedirects(t *testing.
 
 	o := &Orchestrator{store: ds}
 	w := identity.WorkContext{WorkID: "tv:259231", PrimaryTMDBID: 259231, Title: "斩神之凡尘神域", OriginalTitle: "Slay the Gods", MediaType: "tv"}
-	o.loadWorkIdentityContext(ctx, &w)
+	if err := o.loadWorkIdentityContext(ctx, &w); err != nil {
+		t.Fatal(err)
+	}
 
 	if len(w.Siblings) != 1 || w.Siblings[0].Marker != "合集篇" {
 		t.Fatalf("unexpected siblings: %+v", w.Siblings)
@@ -221,5 +223,29 @@ func TestMovieEmptyAirDatePlannedAndLinkClassifiers(t *testing.T) {
 	}
 	if isOfflineDownloadLink("https://115.com/s/sw123", "pan115_share") {
 		t.Fatal("115 share must not be classified as offline download")
+	}
+}
+
+func TestIdentitySnapshotFailureNeverDiscardsGuardsOrStartsLookup(t *testing.T) {
+	o, f := setupDelivery(t)
+	ctx := context.Background()
+	if err := o.store.Core.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(c, `INSERT INTO work_external_anchor(id,primary_work_id,provider,external_id,title,aliases_json,state,created_at,updated_at) VALUES('bad','tv:1','douban','1','bad','{}','active','x','x')`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := identity.WorkContext{WorkID: "tv:1", Title: "测试剧", Siblings: []identity.SiblingEntry{{Marker: "guard", Role: identity.SiblingBlocked}}}
+	if err := o.loadWorkIdentityContext(ctx, &w); err == nil || len(w.Siblings) != 1 || w.Siblings[0].Marker != "guard" {
+		t.Fatalf("failed snapshot escaped: %+v %v", w, err)
+	}
+	if err := runReview(t, o, reviewShare); err == nil {
+		t.Fatal("incomplete work evidence admitted selected share")
+	}
+	if len(f.acquiredURLs)+len(f.ensuredDirs) != 0 {
+		t.Fatalf("provider called despite incomplete identity snapshot: %+v", f)
+	}
+	if _, _, err := o.ManualWork(ctx, "sub"); err == nil {
+		t.Fatal("manual path ignored snapshot failure")
 	}
 }

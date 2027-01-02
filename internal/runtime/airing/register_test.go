@@ -26,7 +26,7 @@ func TestRegistrationRequiresActiveOptInAndVerifiedAiring(t *testing.T) {
 	}
 }
 
-func TestRegisterUpdatesChangedAirDateAndResetChallengeStop(t *testing.T) {
+func TestRegisterUpdatesChangedAirDateAndPreservesChallengeStop(t *testing.T) {
 	o, d, _, now := build(t)
 	write(t, d, `DELETE FROM subscription WHERE id='dup'; UPDATE subscription SET quality_policy_json='{"syncEpisodes":true,"start_episode":4}' WHERE id='sub';
 		INSERT INTO media_episode(id,work_id,season_number,episode_number,air_date) VALUES('tv:74:S02E04','tv:74',2,4,'2026-12-01');
@@ -47,18 +47,18 @@ func TestRegisterUpdatesChangedAirDateAndResetChallengeStop(t *testing.T) {
 	write(t, d, `INSERT INTO app_config(section,key,value_json,updated_at) VALUES('airing_pacing','challenge_stop','true','x'),('airing_pacing','paused_until','9999999999','x');
 		UPDATE airing_observation SET outcome='challenge', due=9999999999 WHERE work_id='tv:74' AND season=2;`)
 	reset, err := ResetChallengeStop(context.Background(), d.Core)
-	if err != nil || reset != 1 {
+	if err == nil || reset != 0 {
 		t.Fatalf("ResetChallengeStop reset=%d err=%v", reset, err)
 	}
 	var cnt int
 	_ = d.Core.ReadDB().QueryRow("SELECT count(*) FROM app_config WHERE section='airing_pacing'").Scan(&cnt)
-	if cnt != 0 {
-		t.Fatalf("expected airing_pacing cleared, got %d", cnt)
+	if cnt != 2 {
+		t.Fatalf("expected airing_pacing retained, got %d", cnt)
 	}
 	var outcome string
 	var due int64
 	_ = d.Core.ReadDB().QueryRow("SELECT outcome, due FROM airing_observation WHERE work_id='tv:74' AND season=2").Scan(&outcome, &due)
-	if outcome != "pending" || due != 0 {
-		t.Fatalf("expected pending/0, got %q/%d", outcome, due)
+	if outcome != "challenge" || due != 9999999999 {
+		t.Fatalf("expected original challenge and delay, got %q/%d", outcome, due)
 	}
 }

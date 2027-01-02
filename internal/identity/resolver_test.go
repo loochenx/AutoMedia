@@ -201,3 +201,74 @@ func TestBareEpisodeFilenameAndParentResolution(t *testing.T) {
 		t.Fatalf("movie work must reject bare ep: %+v", got)
 	}
 }
+
+func TestParentNumberingRequiresDirectWorkAndConsistentSeason(t *testing.T) {
+	w := WorkContext{WorkID: "tv:123", Title: "示例剧", MediaType: "tv"}
+	for _, p := range []string{"/示例剧/花絮", "/示例剧/S01/S02", "/示例剧/Season 0", "/示例剧与其他作品合集/无关剧/Season 2", "/其他剧/示例剧/Extras", "/示例剧/S1/S1"} {
+		if got := ResolveParentWithBareEpisode(w, "tg", p, "01.mkv"); got.Matched {
+			t.Errorf("ambiguous path %q: %+v", p, got)
+		}
+		if got := ResolveParentWithNumberedEpisode(w, "tg", p, "S01E01.mkv"); got.Matched {
+			t.Errorf("ambiguous numbered path %q: %+v", p, got)
+		}
+	}
+	if got := ResolveParentWithNumberedEpisode(w, "tg", "/示例剧/Season 2", "S01E01.mkv"); got.Matched {
+		t.Fatalf("contradictory season: %+v", got)
+	}
+	if got := ResolveParentWithNumberedEpisode(w, "tg", "/示例剧/Season 2", "EP05.mkv"); !got.Matched || got.CanonicalEpisodeID != "tv:123:S02E05" {
+		t.Fatalf("valid path: %+v", got)
+	}
+}
+
+func TestScopedNumberingAndExplicitSeasonContradictions(t *testing.T) {
+	w := WorkContext{WorkID: "tv:123", Title: "示例剧"}
+	w.Segments = []NumberingSegment{{ID: "scoped", Active: true, SourceOrigin: "channel-A", SourceEpStart: 1, SourceEpEnd: 2, TargetSeason: 2, TargetEpStart: 1}}
+	for _, origin := range []string{"", "channel-B"} {
+		if got := ResolveDeterministically(w, ResolveInput{SourceOrigin: origin, RawText: "示例剧 S01E01"}); !got.Matched || got.CanonicalEpisodeID != "tv:123:S01E01" {
+			t.Fatalf("wrong provenance %q: %+v", origin, got)
+		}
+	}
+	if got := ResolveDeterministically(w, ResolveInput{SourceOrigin: "channel-A", RawText: "示例剧 第1集"}); !got.Matched || got.CanonicalEpisodeID != "tv:123:S02E01" {
+		t.Fatalf("matching scoped evidence: %+v", got)
+	}
+	if got := ResolveDeterministically(w, ResolveInput{SourceOrigin: "channel-A", RawText: "示例剧 S01E01"}); got.Matched {
+		t.Fatalf("unproven explicit season rewrite: %+v", got)
+	}
+	w.Segments = append(w.Segments, NumberingSegment{ID: "conflict", Active: true, SourceOrigin: "channel-A", SourceEpStart: 1, SourceEpEnd: 2, TargetSeason: 3, TargetEpStart: 1})
+	if got := ResolveDeterministically(w, ResolveInput{SourceOrigin: "channel-A", RawText: "示例剧 第1集"}); got.Matched {
+		t.Fatalf("conflicting segments: %+v", got)
+	}
+	season2 := 2
+	w.Segments = nil
+	w.Anchors = []ExternalAnchor{{ID: "anchor", Title: "示例剧年番", Active: true, MappedSeason: &season2}}
+	if got := ResolveDeterministically(w, ResolveInput{RawText: "示例剧年番 S03E01"}); got.Matched {
+		t.Fatalf("mapped anchor conflicts: %+v", got)
+	}
+	if got := ResolveDeterministically(w, ResolveInput{RawText: "示例剧 S00E01"}); got.Matched {
+		t.Fatalf("special season: %+v", got)
+	}
+	if got := ResolveDeterministically(w, ResolveInput{RawText: "示例剧 第2季 S03E01"}); got.Matched {
+		t.Fatalf("textual season conflicts: %+v", got)
+	}
+	if got := ResolveDeterministically(w, ResolveInput{RawText: "［GM-Team］［国漫］示例剧第2季］［2026］［36］［HEVC］［GB］［4K］"}); !got.Matched || got.CanonicalEpisodeID != "tv:123:S02E36" {
+		t.Fatalf("Chinese season/episode caption: %+v", got)
+	}
+}
+
+func TestScopedRuleWithoutSourceDoesNotInferUnknownCoordinate(t *testing.T) {
+	w := WorkContext{WorkID: "tv:1", Title: "剧名", Segments: []NumberingSegment{{ID: "channel-alias", Active: true, SourceOrigin: "tg:trusted", SourceEpStart: 1, SourceEpEnd: 5, TargetSeason: 2, TargetEpStart: 1}}}
+	if got := ResolveDeterministically(w, ResolveInput{RawText: "剧名 第1集"}); got.Matched {
+		t.Fatalf("missing origin guessed numbering: %+v", got)
+	}
+}
+
+func TestAliasRedirectWithVerifiedMigratedCoordinate(t *testing.T) {
+	w := WorkContext{WorkID: "tv:1", Title: "剧名", Anchors: []ExternalAnchor{{ID: "alias", Provider: ProviderTMDBAlias, Title: "剧名别名", ExternalID: "2", Active: true}}, Redirects: map[string]string{"tv:2:S01E01": "migrated-native-id"}}
+	if got := ResolveDeterministically(w, ResolveInput{RawText: "剧名别名 S01E01"}); got.Matched {
+		t.Fatalf("unverified target ID accepted: %+v", got)
+	}
+	w.RedirectCoordinates = map[string]EpisodeCoord{"migrated-native-id": {Season: 2, Episode: 3}}
+	if got := ResolveDeterministically(w, ResolveInput{RawText: "剧名别名 S01E01"}); !got.Matched || got.CanonicalEpisodeID != "migrated-native-id" || got.Coord != (EpisodeCoord{Season: 2, Episode: 3}) {
+		t.Fatalf("verified redirected coordinate omitted: %+v", got)
+	}
+}

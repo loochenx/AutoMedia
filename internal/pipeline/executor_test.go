@@ -327,3 +327,38 @@ func TestRootReplacementAfterDeliveryCallbackNeverCleans(t *testing.T) {
 		t.Fatal("retargeted", e)
 	}
 }
+
+func TestUnprovenOfflineModeStopsBeforeAnyProviderOrIntent(t *testing.T) {
+	// No dependencies at all: reaching the provider or an intent would panic.
+	e := &Executor{}
+	result, err := e.ExecuteBatch(context.Background(), BatchExecutionRequest{Mode: storage.AcquireOfflineDownload, SourceURL: "magnet:?xt=urn:btih:fixture"})
+	if !errors.Is(err, ErrOfflineAcquisitionUnproven) || result.TransferState != TransferPreparing {
+		t.Fatalf("offline not safely blocked: %+v %v", result, err)
+	}
+}
+
+type boundaryFailureAcquirer struct{}
+
+func (boundaryFailureAcquirer) Acquire(ctx context.Context, r storage.AcquireRequest) (storage.AcquireResult, error) {
+	if err := r.BeforeReceive(ctx); err != nil {
+		return storage.AcquireResult{}, err
+	}
+	return storage.AcquireResult{}, errors.New("malformed reply following submission boundary")
+}
+func TestProviderErrorAfterReceiveBoundaryPreservesUncertainIntent(t *testing.T) {
+	fs := newFakeStorage()
+	paths, err := pathmap.NewResolver(pathmap.Config{CloudLibraryRoot: "/Media", CloudTempRoot: "/Temp", CloudRecycleRoot: "/Recycle", LocalSTRMRoot: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := NewExecutor(fs, boundaryFailureAcquirer{}, pan115.NewCoordinator(0, nil), paths, nil, nil, nil, nil)
+	called := false
+	out, err := e.ExecuteBatch(context.Background(), BatchExecutionRequest{Mode: storage.AcquireShareReceive, TransferID: "boundary-failure", BeforeReceive: func(context.Context) error { called = true; return nil }})
+	if err == nil || !called || out.TransferState != TransferUnknownRemote || len(fs.deletedDirs) != 0 {
+		t.Fatalf("failed to retain uncertain provider facts: err=%v out=%+v deleted=%v", err, out, fs.deletedDirs)
+	}
+}
+
+func (boundaryFailureAcquirer) PollOffline(context.Context, string) (float64, bool, error) {
+	panic("offline polling is not authorized")
+}

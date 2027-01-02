@@ -155,24 +155,11 @@ func Register(ctx context.Context, store *db.SingleWriterPool, sub string, now t
 		return nil
 	})
 }
-// ResetChallengeStop clears persisted airing pacing fences and resets challenge rows back to pending.
+
+// ResetChallengeStop remains unavailable until verified, scoped recovery
+// can distinguish an expired pacing delay from an unresolved challenge.
 func ResetChallengeStop(ctx context.Context, store *db.SingleWriterPool) (int64, error) {
-	if store == nil {
-		return 0, sql.ErrConnDone
-	}
-	var resetRows int64
-	err := store.Write(ctx, func(c context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(c, `DELETE FROM app_config WHERE section='airing_pacing' AND key IN ('challenge_stop','paused_until')`); err != nil {
-			return err
-		}
-		res, err := tx.ExecContext(c, `UPDATE airing_observation SET outcome='pending', due=0 WHERE outcome='challenge'`)
-		if err != nil {
-			return err
-		}
-		resetRows, _ = res.RowsAffected()
-		return nil
-	})
-	return resetRows, err
+	return 0, fmt.Errorf("追更保护仍须遵守原有冷却时间及验证结果；不支持批量解除")
 }
 
 func insertEpisode(c context.Context, tx *sql.Tx, work string, v observedEpisode) error {
