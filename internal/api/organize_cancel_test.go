@@ -106,3 +106,78 @@ func TestOrganizeCancelExactOldPlanCASReplayAndScope(t *testing.T) {
 		t.Fatalf("other run mutated: %s", raw)
 	}
 }
+
+func TestRealUpgradePreviewItemCancellationRoundtrip(t *testing.T) {
+	ds, do, cleanup := setupUpgradeRunsTestServer(t, false)
+	defer cleanup()
+	create := do(http.MethodPost, "/api/v1/upgrade-runs", map[string]any{"policy": map[string]any{"kind": "tv", "tmdbId": 7007, "season": 1, "minResolution": 2160}, "scopeMode": "season"})
+	var created struct {
+		ID string `json:"id"`
+	}
+	if create.Code != 200 || json.Unmarshal(create.Body.Bytes(), &created) != nil || created.ID == "" {
+		t.Fatalf("create failed %d %s", create.Code, create.Body)
+	}
+	base := "/api/v1/upgrade-runs/" + created.ID
+	item1, item2 := "item_ast_7007_e1", "item_ast_7007_e2"
+	var run persistedUpgradeRun
+	load := func() {
+		t.Helper()
+		rr := do(http.MethodGet, base, nil)
+		run = persistedUpgradeRun{}
+		if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &run) != nil {
+			t.Fatalf("run detail %d %s", rr.Code, rr.Body)
+		}
+	}
+	load()
+	if run.Version != 1 || len(run.Items) != 2 {
+		t.Fatalf("unexpected preview %+v", run)
+	}
+	for _, it := range run.Items {
+		if it["cancellablePlanVersion"] != float64(1) {
+			t.Fatalf("unused preview item lacks cancel version %v", it)
+		}
+	}
+	rr := do(http.MethodGet, base+"/acquisition-groups", nil)
+	var groups []struct {
+		ID string `json:"id"`
+	}
+	if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &groups) != nil || len(groups) == 0 {
+		t.Fatalf("groups %d %s", rr.Code, rr.Body)
+	}
+	if rr = do(http.MethodPost, "/api/v1/organize-plans/"+item1+"/cancel", map[string]any{"operationId": "op1", "version": 1, "runId": created.ID}); rr.Code != 200 {
+		t.Fatalf("cancel %d %s", rr.Code, rr.Body)
+	}
+	load()
+	if run.Version != 2 || run.Items[0]["state"] != "cancelled" || run.Items[0]["cancellablePlanVersion"] != nil || run.Items[1]["cancellablePlanVersion"] != float64(2) {
+		t.Fatalf("persisted cancellation/remaining version lost %v", run.Items)
+	}
+	if rr = do(http.MethodGet, base+"/items/"+item1+"/catalog-candidates", nil); rr.Code != 409 {
+		t.Fatalf("cancelled item selectable %d %s", rr.Code, rr.Body)
+	}
+	if rr = do(http.MethodPost, base+"/items/"+item1+"/acquisition-preview", map[string]any{"resourceId": "res_7007_4k"}); rr.Code != 409 {
+		t.Fatalf("cancelled preview accepted %d %s", rr.Code, rr.Body)
+	}
+	if rr = do(http.MethodGet, base+"/items/"+item2+"/catalog-candidates", nil); rr.Code != 200 {
+		t.Fatalf("other item was blocked %d %s", rr.Code, rr.Body)
+	}
+	if rr = do(http.MethodGet, base+"/acquisition-groups", nil); rr.Code != 200 || rr.Body.String() != "[]\n" {
+		t.Fatalf("cancelled item still counted in group %d %s", rr.Code, rr.Body)
+	}
+	if rr = do(http.MethodPost, base+"/acquisition-group-preview", map[string]any{"groupId": groups[0].ID}); rr.Code != 409 {
+		t.Fatalf("stale group accepted %d %s", rr.Code, rr.Body)
+	}
+	// A separately persisted legacy authorization means the item is not unused.
+	rec := persistedUpgradeAcqReceipt{OperationID: "old-op", RunID: created.ID, ItemID: item2, PreviewID: "old", Version: 2, AcquisitionID: "legacy", State: "authorized"}
+	if e := (&Server{store: ds}).saveUpgradeAcqReceipt(context.Background(), rec); e != nil {
+		t.Fatal(e)
+	}
+	if rr = do(http.MethodPost, "/api/v1/organize-plans/"+item2+"/cancel", map[string]any{"operationId": "op2", "version": 2, "runId": created.ID}); rr.Code != 409 {
+		t.Fatalf("already authorized item was cancelled %d %s", rr.Code, rr.Body)
+	}
+	for _, table := range []string{"acquisition_order", "transfer_execution"} {
+		var n int
+		if err := ds.Runtime.ReadDB().QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("preview cancellation launched external work %s %d %v", table, n, err)
+		}
+	}
+}

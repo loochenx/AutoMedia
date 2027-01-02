@@ -573,7 +573,7 @@ func (s *Server) buildUpgradePreviewRun(ctx context.Context, ruleID string, poli
 					skipped++
 				}
 
-				items = append(items, map[string]any{
+				item := map[string]any{
 					"id":         "item_" + aid,
 					"asset_id":   aid,
 					"path":       displayPath,
@@ -596,7 +596,13 @@ func (s *Server) buildUpgradePreviewRun(ctx context.Context, ruleID string, poli
 					},
 					"options":      options,
 					"acquisitions": []any{},
-				})
+				}
+				if !s.isShadowMode() && (itemState == "review" || itemState == "search") {
+					// Only this persisted, unused preview item can be cancelled;
+					// cancellation cannot authorize a replacement.
+					item["cancellablePlanVersion"] = 1
+				}
+				items = append(items, item)
 			}
 		}
 	}

@@ -121,7 +121,6 @@ func main() {
 	baseHandler := slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})
 	slog.SetDefault(slog.New(logbuf.NewTeeHandler(baseHandler, logs)))
 	jc := jobcenter.New(jobcenter.DefaultConfig())
-	jc.Start(2, 2)
 	orch := services.orchestrator(dualStore, jc, sse)
 	playbackProxy := services.playback
 
@@ -133,7 +132,7 @@ func main() {
 
 	apiServer := api.NewServer(lm, sse, services.coord, webDist, version)
 	apiServer.AttachSettings(configStore, effective)
-	apiServer.AttachStore(dualStore)
+	apiServer.AttachStoreDeferred(dualStore)
 	apiServer.AttachUpdates(updates)
 	apiServer.AttachClients(services.tmdb, services.pansou)
 	apiServer.AttachPan115Client(services.pan)
@@ -213,6 +212,10 @@ func main() {
 	if recoveryErr != nil {
 		slog.Error("cannot reconcile interrupted transfers", "error", recoveryErr)
 		os.Exit(1)
+	}
+	jc.Start(2, 2)
+	if !services.shadow {
+		apiServer.ActivateStoreProjection()
 	}
 	apiServer.AttachOrchestrator(orch)
 	orch.Start()

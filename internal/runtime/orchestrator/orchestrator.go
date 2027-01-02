@@ -996,6 +996,23 @@ func (o *Orchestrator) loadWorkIdentityContext(ctx context.Context, w *identity.
 		return err
 	}
 	defer tx.Rollback()
+	next := *w
+	if err := LoadWorkIdentityContextTx(ctx, tx, &next); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	*w = next
+	return nil
+}
+
+// LoadWorkIdentityContextTx loads all resolver evidence in the caller's local
+// SQLite snapshot. The API uses the same path as automatic acquisition.
+func LoadWorkIdentityContextTx(ctx context.Context, tx *sql.Tx, w *identity.WorkContext) error {
+	if tx == nil || w == nil || w.WorkID == "" {
+		return errors.New("work identity context unavailable")
+	}
 	// Build separately; callers never see fragments from failed snapshots.
 	next := *w
 	next.Siblings = []identity.SiblingEntry{}
@@ -1016,7 +1033,7 @@ func (o *Orchestrator) loadWorkIdentityContext(ctx context.Context, w *identity.
 		}
 		return rows.Err()
 	}
-	if err := read(`SELECT sibling_tmdb_id,title,marker FROM tmdb_sibling WHERE owner_work_id=? AND role='blocked'`, func(rows *sql.Rows) error {
+	if err := read(`SELECT sibling_tmdb_id,title,marker FROM tmdb_sibling WHERE owner_work_id=? AND role='blocked' ORDER BY sibling_tmdb_id,id`, func(rows *sql.Rows) error {
 		var sib identity.SiblingEntry
 		if err := rows.Scan(&sib.SiblingTMDBID, &sib.Title, &sib.Marker); err != nil {
 			return err
@@ -1092,9 +1109,6 @@ func (o *Orchestrator) loadWorkIdentityContext(ctx context.Context, w *identity.
 		next.RedirectCoordinates[target] = actual
 		return nil
 	}); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
 		return err
 	}
 	*w = next

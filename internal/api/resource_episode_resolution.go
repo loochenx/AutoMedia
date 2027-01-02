@@ -1,6 +1,8 @@
 package api
 
 import (
+	"automedia/internal/identity"
+	"automedia/internal/runtime/orchestrator"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -52,51 +54,71 @@ func (s *Server) readResourceEpisodeEvidence(ctx context.Context, q episodeQuery
 	if s.store.Core == nil {
 		return e, nil
 	}
-	var primaryTitle, original string
-	var tmdbID int
-	err := s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT title,original_title,primary_tmdb_id FROM media_work WHERE id=? AND media_type='tv'`, e.workID).Scan(&primaryTitle, &original, &tmdbID)
+	core, err := s.store.Core.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return e, err
+	}
+	defer core.Rollback()
+	work := identity.WorkContext{WorkID: e.workID, MediaType: "tv"}
+	err = core.QueryRowContext(ctx, `SELECT title,original_title,primary_tmdb_id,COALESCE(year,0) FROM media_work WHERE id=? AND media_type='tv'`, e.workID).Scan(&work.Title, &work.OriginalTitle, &work.PrimaryTMDBID, &work.Year)
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, nil
 	}
 	if err != nil {
 		return e, err
 	}
-	sn, ep, ok := explicitSource(e.rawTitle, primaryTitle, original)
+	if err = orchestrator.LoadWorkIdentityContextTx(ctx, core, &work); err != nil {
+		return e, err
+	}
+	names := []string{work.Title, work.OriginalTitle}
+	for _, a := range work.Anchors {
+		names = append(names, a.Title)
+		names = append(names, a.Aliases...)
+	}
+	sn, ep, ok := explicitSource(e.rawTitle, names...)
 	if !ok {
 		return e, nil
 	}
 	e.season, e.episode = sn, ep
-	// The statement token changes when the underlying declaration, source
-	// or catalog coordinate changes even if no manual revision was written.
-	proof, _ := json.Marshal([]any{e.id, e.workID, e.rawTitle, e.provider, e.source, e.publishedAt, e.reason, e.coverage, e.matched, e.blocked, primaryTitle, original, tmdbID})
+	result := identity.ResolveDeterministically(work, identity.ResolveInput{SourceOrigin: e.source, RawText: e.rawTitle})
+	// Bind to current resolver inputs, not only to a cached resource row.
+	// Any live identity/numbering rule change invalidates the issued statement.
+	proof, err := json.Marshal([]any{e.id, e.workID, e.rawTitle, e.provider, e.source, e.publishedAt, e.reason, e.coverage, e.matched, e.blocked, work, result})
+	if err != nil {
+		return e, err
+	}
 	digest := sha256.Sum256(proof)
 	e.statement = "stmt_" + hex.EncodeToString(digest[:])
+	if !result.Matched || result.WorkID != e.workID || result.CanonicalEpisodeID == "" || e.blocked != 0 || e.matched != 1 {
+		e.reason = result.Reason
+		return e, nil
+	}
 	m := singleCoverage.FindStringSubmatch(strings.ToUpper(strings.TrimSpace(e.coverage)))
-	if m == nil || e.matched != 1 || e.blocked != 0 {
+	if m == nil {
 		return e, nil
 	}
 	cs, _ := strconv.Atoi(m[1])
 	ce, _ := strconv.Atoi(m[2])
-	if cs != sn || ce != ep {
+	if cs != result.Coord.Season || ce != result.Coord.Episode {
+		e.reason = "catalog_evidence_changed"
 		return e, nil
 	}
 	var canonical string
-	err = s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT id FROM media_episode WHERE work_id=? AND season_number=? AND episode_number=?`, e.workID, sn, ep).Scan(&canonical)
+	err = core.QueryRowContext(ctx, `SELECT id FROM media_episode WHERE work_id=? AND season_number=? AND episode_number=? AND id=?`, e.workID, cs, ce, result.CanonicalEpisodeID).Scan(&canonical)
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, nil
 	}
 	if err != nil {
 		return e, err
 	}
-	e.target = resourceEpisodeTarget{DeclaredEpisode: ep, EpisodeID: canonical, Output: &resourceCoordinate{TMDBID: tmdbID, Season: sn, Episode: ep}}
+	e.target = resourceEpisodeTarget{DeclaredEpisode: ep, EpisodeID: canonical, Output: &resourceCoordinate{TMDBID: work.PrimaryTMDBID, Season: cs, Episode: ce}}
 	return e, nil
 }
 
 func (e resourceEpisodeEvidence) targets() []map[string]any {
 	out := make([]map[string]any, 0, 1)
 	if e.target.Output != nil {
-		coord := map[string]int{"season": e.season, "episode": e.episode}
-		out = append(out, map[string]any{"episodeId": e.target.EpisodeID, "output": e.target.Output, "continuous": []map[string]int{coord}, "seasonal": []map[string]int{coord}})
+		out = append(out, map[string]any{"episodeId": e.target.EpisodeID, "output": e.target.Output, "continuous": []map[string]int{}, "seasonal": []map[string]int{}})
 	}
 	return out
 }

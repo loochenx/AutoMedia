@@ -358,6 +358,7 @@ export function UpgradeWorkspace({ bound }: { bound?: BoundTitle } = {}) {
       i =>
         i.id === picked.id &&
         i.version_id === picked.versionId &&
+        i.state === "review" &&
         !i.stale &&
         i.options?.some(option => option.fileId === picked.fileId && option.selectable) &&
         (i.current?.ownership === "system" || (i.current?.ownership === "user" && picked.confirmOwned)),

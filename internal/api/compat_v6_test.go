@@ -2342,6 +2342,42 @@ func TestV6EpisodeResolutionPutOrganizeCancelAndLiveDriveProbes(t *testing.T) {
 		t.Fatalf("forged canonical target = %d %s", rr.Code, rr.Body.String())
 	}
 	putBody["expectedTargets"] = oldTargets
+	// Change the live Core1 numbering rule without refreshing cached coverage.
+	// The old declaration and its original target are no longer authoritative.
+	if err := ds.Core.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		_, e := tx.ExecContext(c, `INSERT INTO numbering_segment_rule(id,work_id,source_origin,source_season,source_ep_start,source_ep_end,target_season,target_ep_start,state,created_at,updated_at) VALUES('changed_segment','tv:500','',1,1,1,2,1,'active',?,?)`, now, now)
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rr := reqDo(http.MethodPut, "/api/v1/resources/res_ep1/episode-resolution", putBody); rr.Code != 409 {
+		t.Fatalf("stale live mapping accepted: %d %s", rr.Code, rr.Body)
+	}
+	if rr := reqDo(http.MethodGet, "/api/v1/resources/res_ep1/episode-resolution", nil); rr.Code != 200 || !strings.Contains(rr.Body.String(), `"status":"ambiguous"`) || !strings.Contains(rr.Body.String(), `"targets":[]`) {
+		t.Fatalf("stale cache shown as confirmed: %d %s", rr.Code, rr.Body)
+	}
+	if err := ds.Core.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		_, e := tx.ExecContext(c, `UPDATE numbering_segment_rule SET state='withdrawn' WHERE id='changed_segment'`)
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A new source label with the same output must also invalidate the old
+	// preview even before any manual revision was written.
+	if err := ds.Runtime.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		_, e := tx.ExecContext(c, `UPDATE discovered_resource SET source_name='new-source' WHERE id='res_ep1'`)
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rr := reqDo(http.MethodPut, "/api/v1/resources/res_ep1/episode-resolution", putBody); rr.Code != 409 {
+		t.Fatalf("stale source accepted: %d %s", rr.Code, rr.Body)
+	}
+	if rr := reqDo(http.MethodGet, "/api/v1/resources/res_ep1/episode-resolution", nil); rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &firstView) != nil || len(firstView.Items) != 1 {
+		t.Fatalf("fresh declaration: %d %s", rr.Code, rr.Body)
+	}
+	putBody["statementId"] = firstView.Items[0].StatementID
+
 	if rr := reqDo(http.MethodPut, "/api/v1/resources/res_ep1/episode-resolution", putBody); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"revision":2`) {
 		t.Fatalf("PUT episode-resolution = %d %s", rr.Code, rr.Body.String())
 	}
@@ -2358,6 +2394,30 @@ func TestV6EpisodeResolutionPutOrganizeCancelAndLiveDriveProbes(t *testing.T) {
 	var coverage, reason string
 	if e := ds.Runtime.ReadDB().QueryRow(`SELECT coverage_label,resolve_reason FROM discovered_resource WHERE id='res_ep1'`).Scan(&coverage, &reason); e != nil || coverage != "S01E01" || reason != "direct_or_anchor_match" {
 		t.Fatalf("catalog evidence changed: %s %s %v", coverage, reason, e)
+	}
+	// A fresh preview with the new, now-confirmed canonical coordinate can
+	// be acknowledged; only the server-derived mapping is persisted.
+	if err := ds.Core.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		_, e := tx.ExecContext(c, `UPDATE numbering_segment_rule SET state='active' WHERE id='changed_segment'`)
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ds.Runtime.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		_, e := tx.ExecContext(c, `UPDATE discovered_resource SET coverage_label='S02E01' WHERE id='res_ep1'`)
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	firstView.Items = nil
+	if rr := reqDo(http.MethodGet, "/api/v1/resources/res_ep1/episode-resolution", nil); rr.Code != 200 || !strings.Contains(rr.Body.String(), `"episodeId":"tv:500:S02E01"`) || json.Unmarshal(rr.Body.Bytes(), &firstView) != nil || len(firstView.Items) != 1 {
+		t.Fatalf("live remapped preview: %d %s", rr.Code, rr.Body)
+	}
+	putBody["statementId"] = firstView.Items[0].StatementID
+	putBody["expectedRevision"] = 2
+	putBody["expectedTargets"] = []map[string]any{{"declaredEpisode": 1, "episodeId": "tv:500:S02E01", "output": map[string]any{"tmdbId": 500, "season": 2, "episode": 1}}}
+	if rr := reqDo(http.MethodPut, "/api/v1/resources/res_ep1/episode-resolution", putBody); rr.Code != 200 || !strings.Contains(rr.Body.String(), `"revision":3`) {
+		t.Fatalf("fresh mapping rejected: %d %s", rr.Code, rr.Body)
 	}
 	// 2. GET & POST organize-plans/{key}/cancel (+ idempotency)
 	if rr := reqDo(http.MethodGet, "/api/v1/organize-plans/plan_item_1", nil); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"runId":"upg_1"`) {

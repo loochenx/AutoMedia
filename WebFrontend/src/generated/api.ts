@@ -1515,7 +1515,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cancel Unused Plan */
+        /**
+         * Cancel Unused Plan
+         * @description Cancel only a persisted unused review/search item of the scoped preview at its expected version. Never execute a replacement or acquire a resource. Cancelled items are excluded from candidate selection and grouped previews; existing local authorization receipts prevent cancellation.
+         */
         post: operations["cancel_unused_plan_api_v1_organize_plans__key__cancel_post"];
         delete?: never;
         options?: never;
@@ -1836,7 +1839,7 @@ export interface paths {
         };
         /**
          * Read
-         * @description Only evidence-backed canonical coordinates are returned as confirmable; unsupported preview modes fail closed.
+         * @description Reevaluates one explicit source coordinate using current Core1 identity evidence. Cached catalog coverage that disagrees with the live resolver remains ambiguous; unsupported preview modes fail closed.
          */
         get: operations["read_api_v1_resources__resource_id__episode_resolution_get"];
         /** Confirm */
@@ -5795,7 +5798,7 @@ export interface components {
         };
         /**
          * EpisodeResolutionCommand
-         * @description v7 confirms exactly one server-derived canonical coordinate from verified catalog evidence; alternative numbering modes remain reserved and return conflict or bad request until verified.
+         * @description v7 confirms exactly one server-derived canonical coordinate from the current Core1 identity snapshot and matching catalog evidence. The statement ID binds the live blocked siblings, anchors, finite numbering segments, redirects, source and resolver result. A changed mapping or source invalidates a preview; alternative numbering modes remain reserved.
          */
         EpisodeResolutionCommand: {
             /** Episodes */
@@ -15346,7 +15349,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Source, revision, target, or mode no longer valid */
+            /** @description Live source, identity evidence, revision or target has changed or is no longer verifiable */
             409: {
                 headers: {
                     [name: string]: unknown;

@@ -102,12 +102,26 @@ func NewServer(lm *lifecycle.Manager, sse *SSEHub, panCoord *pan115.Coordinator,
 
 // AttachStore injects the v7 DualStore used by the v6.8 WebFrontend compatibility routes.
 func (s *Server) AttachStore(store *db.DualStore) {
+	s.AttachStoreDeferred(store)
+	s.ActivateStoreProjection()
+}
+
+// AttachStoreDeferred is used while a hot-update candidate is awaiting parent
+// authorization. It only binds the handles; even old unprojected commands
+// remain untouched until activation succeeds.
+func (s *Server) AttachStoreDeferred(store *db.DualStore) {
 	s.store = store
 	if s.v6 != nil {
 		s.v6.store = store
 	}
-	s.projectPlayerCommands(context.Background())
-	s.startPlayerProjection(store)
+}
+
+// ActivateStoreProjection starts exactly one store-lifetime business worker
+// and projects the already committed player declarations.
+func (s *Server) ActivateStoreProjection() {
+	if s.startPlayerProjection(s.store) {
+		s.projectPlayerCommands(context.Background())
+	}
 }
 
 // AttachOrchestrator wires the live v7 background orchestrator into API handlers.

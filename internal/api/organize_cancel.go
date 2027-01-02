@@ -151,6 +151,24 @@ func (s *Server) cancelOrganizePlan(w http.ResponseWriter, r *http.Request, whol
 		if run.State != "preview" || run.Version != req.Version {
 			return errOrganizeConflict
 		}
+		// Older authorization receipts were stored separately in Core.
+		// An item/group with an existing authorization is no longer unused.
+		if s.store.Core == nil {
+			return errOrganizeConflict
+		}
+		var authorized bool
+		itemID := ""
+		if idx >= 0 {
+			itemID = key
+		}
+		prefix := run.ID + ":"
+		err = s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM app_config WHERE section='upgrade_acq_receipts' AND substr(key,1,length(?))=? AND CASE WHEN json_valid(value_json) THEN (?='' OR COALESCE(json_extract(value_json,'$.itemId'),'') IN('',?)) ELSE 1 END)`, prefix, prefix, itemID, itemID).Scan(&authorized)
+		if err != nil {
+			return err
+		}
+		if authorized {
+			return errOrganizeConflict
+		}
 		jobStatus := "succeeded"
 		if idx >= 0 {
 			it := run.Items[idx]
@@ -158,7 +176,7 @@ func (s *Server) cancelOrganizePlan(w http.ResponseWriter, r *http.Request, whol
 			// cancellablePlanVersion is the scope fence, not any arbitrary asset.
 			state, _ := it["state"].(string)
 			cv, ok := it["cancellablePlanVersion"].(float64)
-			if !ok || cv != float64(req.Version) || (state != "review" && state != "search" && state != "preview") {
+			if isUpgradeItemStale(it) || !ok || cv != float64(req.Version) || (state != "review" && state != "search" && state != "preview") {
 				return errOrganizeConflict
 			}
 			if ds, ok := it["deliveries"].([]any); ok && len(ds) > 0 {
@@ -168,6 +186,14 @@ func (s *Server) cancelOrganizePlan(w http.ResponseWriter, r *http.Request, whol
 				return errOrganizeConflict
 			}
 			it["state"] = "cancelled"
+			it["reason"] = "cancelled"
+			if opts, ok := it["options"].([]any); ok {
+				for _, o := range opts {
+					if option, ok := o.(map[string]any); ok {
+						option["selectable"] = false
+					}
+				}
+			}
 			delete(it, "cancellablePlanVersion")
 			if state == "review" || state == "search" {
 				if run.Review > 0 {
@@ -190,6 +216,20 @@ func (s *Server) cancelOrganizePlan(w http.ResponseWriter, r *http.Request, whol
 			}
 			run.State = "cancelled"
 			jobStatus = "cancelled"
+		}
+		if idx >= 0 {
+			closed := true
+			for _, it := range run.Items {
+				st, _ := it["state"].(string)
+				if st != "cancelled" && st != "skipped" {
+					closed = false
+					break
+				}
+			}
+			if closed {
+				run.State = "cancelled"
+				jobStatus = "cancelled"
+			}
 		}
 		run.Version++
 		v = run.Version
