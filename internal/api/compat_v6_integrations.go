@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"automedia/internal/adapter/feedsource"
+	"automedia/internal/adapter/pan115"
 	"automedia/internal/runtime/orchestrator"
 )
 
@@ -80,8 +81,8 @@ func (s *Server) registerV6IntegrationRoutes() {
 	s.registerQuarantineRoutes()
 	s.mux.HandleFunc("GET /api/v1/system/strm/orphans", s.withV6Auth(s.handleV6StrmOrphansList))
 	s.mux.HandleFunc("POST /api/v1/system/strm/orphans/delete", s.withV6Auth(s.handleV6StrmOrphansDelete))
-	s.mux.HandleFunc("POST /api/v1/system/strm/generate", s.withV6Auth(s.handleV6Drive115ShadowBlocked("全量生成 STRM")))
-	s.mux.HandleFunc("POST /api/v1/system/strm/rebuild", s.withV6Auth(s.handleV6Drive115ShadowBlocked("重建 STRM")))
+	s.mux.HandleFunc("POST /api/v1/system/strm/generate", s.withV6Auth(s.handleV6StrmSync(false)))
+	s.mux.HandleFunc("POST /api/v1/system/strm/rebuild", s.withV6Auth(s.handleV6StrmSync(true)))
 }
 
 // --- Account Update ---
@@ -155,18 +156,292 @@ func (s *Server) handleV6Drive115ShadowBlocked(actionName string) http.HandlerFu
 	}
 }
 
-// The current Go worker gets its 115 configuration at deployment time. Without
-// a per-account probe, empty listings and successful checks are not evidence.
+type driveProbeState struct {
+	client          *pan115.Client
+	CredentialValid *bool
+	Capabilities    map[string]string
+	CheckedAt       string
+}
+
+func (s *Server) setDriveProbe(client *pan115.Client, driveID string, st driveProbeState) {
+	st.client = client
+	s.driveProbeMu.Lock()
+	defer s.driveProbeMu.Unlock()
+	if s.driveProbes == nil {
+		s.driveProbes = make(map[string]driveProbeState)
+	}
+	s.driveProbes[driveID] = st
+}
+
+func (s *Server) getDriveProbe(driveID string) (driveProbeState, bool) {
+	client, _, _, ok := s.bound115Client(driveID)
+	if !ok {
+		return driveProbeState{}, false
+	}
+	s.driveProbeMu.RLock()
+	defer s.driveProbeMu.RUnlock()
+	if s.driveProbes == nil {
+		return driveProbeState{}, false
+	}
+	st, ok := s.driveProbes[driveID]
+	return st, ok && st.client == client
+}
+
+func (s *Server) has115ProbeClient() bool {
+	s.clientMu.RLock()
+	defer s.clientMu.RUnlock()
+	return s.panClient != nil
+}
+
+// bound115Client returns only the process's actually configured 115 account.
+// Imported drive rows and the default alias are not evidence of a binding.
+func (s *Server) bound115Client(driveID string) (client *pan115.Client, id string, loginApp any, ok bool) {
+	boundDrive := strings.TrimSpace(s.effectiveConfig.String("pan115DriveId"))
+	if boundDrive == "" || (driveID != "" && strings.TrimSpace(driveID) != boundDrive) {
+		return nil, "", nil, false
+	}
+	s.clientMu.RLock()
+	client = s.panClient
+	s.clientMu.RUnlock()
+	if client == nil || !client.MatchesCredential(s.effectiveConfig.String("pan115Cookie")) {
+		return nil, "", nil, false
+	}
+	if s.effectiveConfig.State("pan115LoginApp") == "stored" {
+		loginApp = s.effectiveConfig.String("pan115LoginApp")
+	}
+	return client, boundDrive, loginApp, true
+}
+
+func isDigitsOnlyCID(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) handleV6Drive115Folders(w http.ResponseWriter, r *http.Request) {
-	s.handleV6Drive115ShadowBlocked("115 目录浏览")(w, r)
+	if s.isShadowMode() {
+		s.logEvent("warning", "shadow", "影子模式已拦截 115 目录浏览")
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "影子只读模式未启用115 目录浏览"})
+		return
+	}
+	if !s.has115ProbeClient() {
+		WriteJSON(w, http.StatusNotImplemented, map[string]string{"detail": "115 只读探测尚未就绪，未读取网盘"})
+		return
+	}
+	q := r.URL.Query()
+	current, legacy := strings.TrimSpace(q.Get("driveId")), strings.TrimSpace(q.Get("drive_id"))
+	if len(q["driveId"]) > 1 || len(q["drive_id"]) > 1 || (current != "" && legacy != "" && current != legacy) {
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "115 目录账号参数冲突，未读取网盘"})
+		return
+	}
+	if current == "" {
+		current = legacy
+	}
+	client, driveID, _, ok := s.bound115Client(current)
+	if !ok {
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "115 目录账号未核实，未读取网盘"})
+		return
+	}
+	cid := strings.TrimSpace(r.URL.Query().Get("cid"))
+	if cid == "" {
+		cid = "0"
+	}
+	if !isDigitsOnlyCID(cid) {
+		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "目录 ID 无效"})
+		return
+	}
+	listing, err := client.ListFolders(r.Context(), cid)
+	if err != nil {
+		switch {
+		case errors.Is(err, pan115.ErrAuthExpired):
+			WriteJSON(w, http.StatusConflict, map[string]string{"detail": "115 Cookie 已失效，请更新凭证"})
+		case errors.Is(err, pan115.ErrCircuitOpen), errors.Is(err, pan115.ErrRiskControl):
+			WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "115 处于风控保护状态，请稍后重试"})
+		default:
+			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "读取 115 目录失败"})
+		}
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"driveId":     driveID,
+		"driveName":   "115 网盘",
+		"currentCid":  listing.CurrentCID,
+		"currentPath": listing.CurrentPath,
+		"crumbs":      listing.Crumbs,
+		"folders":     listing.Folders,
+	})
 }
 
 func (s *Server) handleV6DriveTest(w http.ResponseWriter, r *http.Request) {
-	s.handleV6Drive115ShadowBlocked("115 账号检查")(w, r)
+	if s.isShadowMode() {
+		s.logEvent("warning", "shadow", "影子模式已拦截 115 账号检查")
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "影子只读模式未启用115 账号检查"})
+		return
+	}
+	if !s.has115ProbeClient() {
+		WriteJSON(w, http.StatusNotImplemented, map[string]string{"detail": "115 只读探测尚未就绪，未读取网盘"})
+		return
+	}
+	client, driveID, loginApp, ok := s.bound115Client(r.PathValue("drive_id"))
+	if !ok {
+		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "网盘账号未绑定，未读取网盘"})
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	if s.panCoord != nil && s.panCoord.State().Open {
+		s.setDriveProbe(client, driveID, driveProbeState{CheckedAt: now})
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"ok":              false,
+			"credentialValid": nil,
+			"lastErrorCode":   "risk_control",
+			"loginApp":        loginApp,
+			"checkedAt":       now,
+		})
+		return
+	}
+	_, err := client.ListFolders(r.Context(), "0")
+	caps := map[string]string{
+		"account":        "unknown",
+		"files":          "unknown",
+		"folders":        "unknown",
+		"receiveHistory": "unknown",
+		"shareReceive":   "unknown",
+	}
+	switch {
+	case err == nil:
+		valid := true
+		caps["account"] = "ok"
+		caps["files"] = "unknown"
+		caps["folders"] = "ok"
+		s.setDriveProbe(client, driveID, driveProbeState{CredentialValid: &valid, Capabilities: caps, CheckedAt: now})
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"ok":              true,
+			"credentialValid": true,
+			"capabilities":    caps,
+			"loginApp":        loginApp,
+			"checkedAt":       now,
+		})
+	case errors.Is(err, pan115.ErrAuthExpired):
+		valid := false
+		caps["account"] = "failed"
+		s.setDriveProbe(client, driveID, driveProbeState{CredentialValid: &valid, Capabilities: caps, CheckedAt: now})
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"ok":              false,
+			"credentialValid": false,
+			"lastErrorCode":   "auth_expired",
+			"capabilities":    caps,
+			"loginApp":        loginApp,
+			"checkedAt":       now,
+		})
+	case errors.Is(err, pan115.ErrCircuitOpen), errors.Is(err, pan115.ErrRiskControl):
+		s.setDriveProbe(client, driveID, driveProbeState{Capabilities: caps, CheckedAt: now})
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"ok":              false,
+			"credentialValid": nil,
+			"lastErrorCode":   "risk_control",
+			"loginApp":        loginApp,
+			"checkedAt":       now,
+		})
+	default:
+		s.setDriveProbe(client, driveID, driveProbeState{Capabilities: caps, CheckedAt: now})
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"ok":              false,
+			"credentialValid": nil,
+			"lastErrorCode":   "unavailable",
+			"loginApp":        loginApp,
+			"checkedAt":       now,
+		})
+	}
 }
 
 func (s *Server) handleV6DriveCapabilitiesCheck(w http.ResponseWriter, r *http.Request) {
-	s.handleV6Drive115ShadowBlocked("115 能力检查")(w, r)
+	if s.isShadowMode() {
+		s.logEvent("warning", "shadow", "影子模式已拦截 115 能力检查")
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "影子只读模式未启用115 能力检查"})
+		return
+	}
+	if !s.has115ProbeClient() {
+		WriteJSON(w, http.StatusNotImplemented, map[string]string{"detail": "115 只读探测尚未就绪，未读取网盘"})
+		return
+	}
+	client, driveID, _, ok := s.bound115Client(r.PathValue("drive_id"))
+	if !ok {
+		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "网盘账号未绑定，未读取网盘"})
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	caps := map[string]string{
+		"account":        "unknown",
+		"files":          "unknown",
+		"folders":        "unknown",
+		"receiveHistory": "unknown",
+		"shareReceive":   "unknown",
+	}
+	listing, err := client.ListFolders(r.Context(), "0")
+	if err != nil {
+		var credValid *bool
+		errCode := "unavailable"
+		if errors.Is(err, pan115.ErrAuthExpired) {
+			f := false
+			credValid = &f
+			caps["account"] = "failed"
+			errCode = "auth_expired"
+		} else if errors.Is(err, pan115.ErrCircuitOpen) || errors.Is(err, pan115.ErrRiskControl) {
+			errCode = "risk_control"
+		}
+		s.setDriveProbe(client, driveID, driveProbeState{CredentialValid: credValid, Capabilities: caps, CheckedAt: now})
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"ok":              false,
+			"credentialValid": credValid,
+			"capabilities":    caps,
+			"lastErrorCode":   errCode,
+			"checkedAt":       now,
+		})
+		return
+	}
+	valid := true
+	caps["account"] = "ok"
+	caps["files"] = "unknown"
+	caps["folders"] = "ok"
+
+	roots := map[string]any{}
+	for _, item := range []struct{ key, path string }{
+		{"tempDir", s.effectiveConfig.String("tempDir")},
+		{"targetDir", s.effectiveConfig.String("targetDir")},
+		{"recycleDir", s.effectiveConfig.String("recycleDir")},
+	} {
+		if strings.TrimSpace(item.path) != "" {
+			// One explicit click performs at most one provider request. Do
+			// not claim another path exists on the strength of root access.
+			var exists any
+			// An exact direct child observed on the root page is positive
+			// evidence for that path only. Other paths remain unverified.
+			for _, folder := range listing.Folders {
+				if item.path == "/"+folder.Name {
+					exists = true
+					break
+				}
+			}
+			if item.path == "/" {
+				exists = true
+			}
+			roots[item.key] = map[string]any{"path": item.path, "exists": exists}
+		}
+	}
+	s.setDriveProbe(client, driveID, driveProbeState{CredentialValid: &valid, Capabilities: caps, CheckedAt: now})
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"credentialValid": true,
+		"capabilities":    caps,
+		"roots":           roots,
+		"checkedAt":       now,
+	})
 }
 
 // --- External Sources ---
@@ -634,4 +909,22 @@ func (s *Server) handleV6StrmOrphansDelete(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	WriteJSON(w, http.StatusConflict, map[string]any{"detail": "仅支持只读预演，不能证明归属的文件不会删除", "deleted": 0, "rejected": req.Paths})
+}
+
+func (s *Server) handleV6StrmSync(rebuild bool) http.HandlerFunc {
+	action := "全量生成 STRM"
+	if rebuild {
+		action = "重建 STRM"
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		// An active media row alone does not authorize signing or modifying a
+		// file. This generic bulk action has no immutable delivery proof,
+		// exclusive root binding, digest CAS or per-file confirmation plan.
+		// Keep the existing scoped delivery and version-switch paths intact.
+		detail := action + "受保护：尚未建立逐文件归属与安全写入计划，未修改任何文件"
+		if s.isShadowMode() {
+			detail = "影子只读模式未启用" + action
+		}
+		WriteJSON(w, http.StatusConflict, map[string]any{"detail": detail, "written": 0})
+	}
 }

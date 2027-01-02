@@ -76,7 +76,7 @@ export function EpisodeNumberingPanel({ resourceId, origins }: { resourceId: str
   const control = (row: EpisodeSourceResolution) => row.pendingDecision
     ? <Button asChild variant="outline"><Link to={decisionHref(row.pendingDecision.id,
         row.pendingDecision.updatedAt,row.pendingDecision.proposalToken,location.pathname+location.search)}>处理编号待办</Link></Button>
-    : <Button type="button" variant="ghost" disabled={action.busy || row.status === "excluded"} onClick={() => setEditing(row)}>核对该集编号</Button>;
+    : <Button type="button" variant="ghost" disabled={action.busy || row.status === "excluded" || !options.find(item => item.seriesId === row.seriesId)?.options?.length} onClick={() => setEditing(row)}>核对该集编号</Button>;
   return <section className="resource-tab-panel episode-numbering-panel" aria-label="剧集编号对应">
     <h2>剧集编号对应</h2>
     <ActionNotice feedback={action.feedback} />
@@ -136,7 +136,7 @@ function NumberingDialog({ row, resourceId, options, truncated, busy, onClose, o
   const projected = preview.data?.items?.[0];
   const targets = projected?.targets || [];
   const unchanged = projected?.revision === row.revision;
-  const canSave = selected && projected && unchanged && ((selected.mode || "auto") === "auto" || projected.status === "resolved" && targets.length === 1 && targets[0].output);
+  const canSave = selected && projected && unchanged && (projected.status === "resolved" && targets.length === 1 && targets[0].output);
   return <Dialog title="核对该集编号" presentation="sheet" onClose={onClose}>
     <p>{row.workTitle} · {row.declaredSeason == null ? `未标季号 E${row.declaredEpisode}` : episodeCoordinateLabel(row.declaredSeason, row.declaredEpisode)}</p>
     <Label>这份来源使用的编号方案<NativeSelect value={choice} disabled={busy} onChange={event => setChoice(event.target.value)}>

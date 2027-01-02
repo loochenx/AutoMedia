@@ -2951,10 +2951,39 @@
               }
             ],
             "title": "Useragentconfigured"
+          },
+          "roots": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "exists": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "path",
+                "exists"
+              ]
+            }
+          },
+          "ok": {
+            "type": "boolean"
           }
         },
         "title": "DriveCapabilitiesResult",
-        "type": "object"
+        "type": "object",
+        "description": "Only directory entries observed on the bounded first root page are deemed present; other paths remain unknown."
       },
       "DriveCreate": {
         "properties": {
@@ -3789,7 +3818,7 @@
             "items": {
               "type": "integer"
             },
-            "maxItems": 1000,
+            "maxItems": 1,
             "minItems": 1,
             "title": "Episodes",
             "type": "array"
@@ -3803,9 +3832,10 @@
             "items": {
               "$ref": "#/components/schemas/EpisodeConfirmationTarget"
             },
-            "maxItems": 1000,
+            "maxItems": 1,
             "title": "Expectedtargets",
-            "type": "array"
+            "type": "array",
+            "minItems": 1
           },
           "mode": {
             "default": "auto",
@@ -3816,7 +3846,8 @@
               "seasonal"
             ],
             "title": "Mode",
-            "type": "string"
+            "type": "string",
+            "description": "Only auto is currently executable in v7."
           },
           "originId": {
             "maxLength": 128,
@@ -3837,8 +3868,8 @@
             "title": "Sourcetmdbid"
           },
           "statementId": {
-            "maxLength": 36,
-            "minLength": 36,
+            "maxLength": 256,
+            "minLength": 1,
             "title": "Statementid",
             "type": "string"
           },
@@ -3859,10 +3890,13 @@
           "originId",
           "statementId",
           "episodes",
-          "expectedRevision"
+          "expectedRevision",
+          "expectedTargets",
+          "mode"
         ],
         "title": "EpisodeResolutionCommand",
-        "type": "object"
+        "type": "object",
+        "description": "v7 confirms exactly one server-derived canonical coordinate from the current Core1 identity snapshot and matching catalog evidence. The statement ID binds the live blocked siblings, anchors, finite numbering segments, redirects, source and resolver result. A changed mapping or source invalidates a preview; alternative numbering modes remain reserved."
       },
       "EpisodeResolutionPage": {
         "additionalProperties": false,
@@ -20974,7 +21008,8 @@
           "checkedAt"
         ],
         "title": "TransferObservationView",
-        "type": "object"
+        "type": "object",
+        "description": "Only a matching immutable order/episode/account-bound receipt can yield resolved/completed. No provider probe control is emitted when the original scope is unavailable."
       },
       "TransferRecoveryReview": {
         "additionalProperties": true,
@@ -23675,6 +23710,27 @@
             ]
           }
         }
+      },
+      "OrganizeCancelCommand": {
+        "type": "object",
+        "properties": {
+          "operationId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "runId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId",
+          "version"
+        ]
       }
     }
   },
@@ -25152,6 +25208,88 @@
             "description": "OK"
           }
         }
+      },
+      "delete": {
+        "operationId": "deleteDisabledRecovery",
+        "summary": "Delete one disabled historical configuration",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "deleted": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "group": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "deleted",
+                    "id",
+                    "group"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Unavailable"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group",
+            "required": true,
+            "schema": {
+              "enum": [
+                "telegram_channels",
+                "external_sources",
+                "operation_schedule",
+                "inventory_schedule"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "editVersion",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "description": "Delete one inert historical reference using its current editVersion; unversioned or stale requests cannot delete."
       }
     },
     "/api/v1/dashboard": {
@@ -25424,6 +25562,14 @@
               ],
               "title": "Drive Id"
             }
+          },
+          {
+            "in": "query",
+            "name": "driveId",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -25446,9 +25592,19 @@
               }
             },
             "description": "Validation Error"
+          },
+          "409": {
+            "description": "Unbound account, shadow mode or protected provider"
+          },
+          "503": {
+            "description": "No safe provider result"
+          },
+          "501": {
+            "description": "No configured provider probe client; no provider request"
           }
         },
-        "summary": "Folders"
+        "summary": "Folders",
+        "description": "One bounded directory read using the explicitly bound configured 115 account; no read on foreign accounts, shadow or provider protection."
       }
     },
     "/api/v1/drives/115/qrcode/cookie": {
@@ -25854,9 +26010,19 @@
               }
             },
             "description": "Validation Error"
+          },
+          "404": {
+            "description": "Drive account is not bound"
+          },
+          "409": {
+            "description": "Shadow mode or protected account"
+          },
+          "501": {
+            "description": "No configured provider probe client; no provider request"
           }
         },
-        "summary": "Check Capabilities"
+        "summary": "Check Capabilities",
+        "description": "One authorized root directory observation; no remote write, retry or bulk scanning. Unknown results are not invalid credentials."
       }
     },
     "/api/v1/drives/{drive_id}/test": {
@@ -25893,9 +26059,19 @@
               }
             },
             "description": "Validation Error"
+          },
+          "404": {
+            "description": "Drive account is not bound"
+          },
+          "409": {
+            "description": "Shadow mode or protected account"
+          },
+          "501": {
+            "description": "No configured provider probe client; no provider request"
           }
         },
-        "summary": "Test Drive"
+        "summary": "Test Drive",
+        "description": "One authorized root directory observation; no remote write, retry or bulk scanning. Unknown results are not invalid credentials."
       }
     },
     "/api/v1/drives/{drive_id}/transfer-test": {
@@ -27072,9 +27248,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "404": {
+            "description": "Unknown task"
+          },
+          "503": {
+            "description": "Unavailable local evidence"
           }
         },
-        "summary": "Observations"
+        "summary": "Observations",
+        "description": "Returns locally stored transfer facts only. No provider request, directory enumeration, or task polling. Completion requires a matching immutable delivery receipt for the original order, episode, transfer and account."
       },
       "post": {
         "operationId": "observe_transfer_api_v1_jobs__job_id__transfer_observations_post",
@@ -27119,9 +27302,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "404": {
+            "description": "Unknown task"
+          },
+          "503": {
+            "description": "Unavailable local evidence"
           }
         },
-        "summary": "Observe Transfer"
+        "summary": "Observe Transfer",
+        "description": "Returns locally stored transfer facts only. No provider request, directory enumeration, or task polling. Completion requires a matching immutable delivery receipt for the original order, episode, transfer and account."
       }
     },
     "/api/v1/library": {
@@ -27989,16 +28179,58 @@
               "title": "Key",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "runId",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
+            "description": "OK",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "runId": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "integer"
+                    },
+                    "item": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "additionalProperties": true
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "runId",
+                    "state",
+                    "version",
+                    "item"
+                  ]
+                }
               }
-            },
-            "description": "Successful Response"
+            }
           },
           "422": {
             "content": {
@@ -28009,6 +28241,12 @@
               }
             },
             "description": "Validation Error"
+          },
+          "409": {
+            "description": "Multiple plans share this item ID; specify runId"
+          },
+          "404": {
+            "description": "Plan not found"
           }
         },
         "summary": "Detail"
@@ -28029,23 +28267,37 @@
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Command"
+                "$ref": "#/components/schemas/OrganizeCancelCommand"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
+            "description": "OK",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "version"
+                  ]
+                }
               }
-            },
-            "description": "Successful Response"
+            }
           },
           "422": {
             "content": {
@@ -28056,9 +28308,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "409": {
+            "description": "State, owner scope, or expected version changed"
+          },
+          "404": {
+            "description": "Plan not found"
           }
         },
-        "summary": "Cancel Unused Plan"
+        "summary": "Cancel Unused Plan",
+        "description": "Cancel only a persisted unused review/search item of the scoped preview at its expected version. Never execute a replacement or acquire a resource. Cancelled items are excluded from candidate selection and grouped previews; existing local authorization receipts prevent cancellation."
       }
     },
     "/api/v1/organize-plans/{key}/confirm": {
@@ -29202,9 +29461,13 @@
               }
             },
             "description": "Validation Error"
+          },
+          "409": {
+            "description": "Source, revision, target, or mode no longer valid"
           }
         },
-        "summary": "Read"
+        "summary": "Read",
+        "description": "Reevaluates one explicit source coordinate using current Core1 identity evidence. Cached catalog coverage that disagrees with the live resolver remains ambiguous; unsupported preview modes fail closed."
       },
       "put": {
         "operationId": "confirm_api_v1_resources__resource_id__episode_resolution_put",
@@ -29249,6 +29512,12 @@
               }
             },
             "description": "Validation Error"
+          },
+          "409": {
+            "description": "Live source, identity evidence, revision or target has changed or is no longer verifiable"
+          },
+          "400": {
+            "description": "Malformed or unsupported declaration"
           }
         },
         "summary": "Confirm"
@@ -31840,7 +32109,7 @@
     },
     "/api/v1/system/strm/generate": {
       "post": {
-        "description": "Walk the 115 media folder and, in a write mode, act on the diff.\n\n``takeover`` claims .strm files another tool wrote, so it stays a\ndeliberate request rather than a default: nothing in the UI sends it.",
+        "description": "Bulk STRM mutation is currently protected: no file is changed without immutable delivery evidence, exclusive root binding and a per-file confirmation plan.",
         "operationId": "generate_strm_api_v1_system_strm_generate_post",
         "requestBody": {
           "content": {
@@ -31860,16 +32129,6 @@
           }
         },
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AsyncJobAccepted"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
           "422": {
             "content": {
               "application/json": {
@@ -31879,6 +32138,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "409": {
+            "description": "Unsafe or unverified bulk STRM operation; no files written."
           }
         },
         "summary": "Generate Strm"
@@ -32243,18 +32505,12 @@
       "post": {
         "operationId": "rebuild_strm_api_v1_system_strm_rebuild_post",
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AsyncJobAccepted"
-                }
-              }
-            },
-            "description": "Successful Response"
+          "409": {
+            "description": "Unsafe or unverified bulk STRM operation; no files written."
           }
         },
-        "summary": "Rebuild Strm"
+        "summary": "Rebuild Strm",
+        "description": "Bulk STRM mutation is currently protected: no file is changed without immutable delivery evidence, exclusive root binding and a per-file confirmation plan."
       }
     },
     "/api/v1/system/updates": {
@@ -35636,23 +35892,37 @@
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Command"
+                "$ref": "#/components/schemas/OrganizeCancelCommand"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
+            "description": "OK",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "version"
+                  ]
+                }
               }
-            },
-            "description": "Successful Response"
+            }
           },
           "422": {
             "content": {
@@ -35663,6 +35933,12 @@
               }
             },
             "description": "Validation Error"
+          },
+          "409": {
+            "description": "State, owner scope, or expected version changed"
+          },
+          "404": {
+            "description": "Plan not found"
           }
         },
         "summary": "Cancel"
@@ -37188,6 +37464,645 @@
                 "$ref": "#/components/schemas/VersionRestoreActionPreviewRequest"
               }
             }
+          }
+        }
+      }
+    },
+    "/api/v1/subscriptions/airing/reset": {
+      "post": {
+        "operationId": "resetAiringProtection",
+        "summary": "Reset airing protection",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "resetRows": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "resetRows"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/external-sources/protection/reset": {
+      "post": {
+        "operationId": "resetSourceProtection",
+        "summary": "Reset external source protection",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/tasks/{taskId}/release-unknown-remote": {
+      "post": {
+        "operationId": "releaseUnknownRemote",
+        "summary": "Inspect request to release one unknown remote task (currently protected)",
+        "responses": {
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Original provider evidence is missing or task state is incompatible; no lock is released."
+          },
+          "503": {
+            "description": "Unavailable"
+          },
+          "404": {
+            "description": "Task not found"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "confirm": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "confirm",
+                  "reason"
+                ]
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "taskId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "description": "A human reason alone does not prove provider non-acceptance. The route currently returns conflict and preserves the task, remote evidence, and deduplication fence; it cannot authorize a new transfer."
+      }
+    },
+    "/api/v7/health": {
+      "get": {
+        "operationId": "v7Health",
+        "summary": "Runtime health",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "version"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v7/diagnostics/dry-run": {
+      "post": {
+        "operationId": "v7DryRun",
+        "summary": "Deterministic dry-run (no changes)",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "actions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "raw_filename": {
+                            "type": "string"
+                          },
+                          "matched": {
+                            "type": "boolean"
+                          },
+                          "canonical_episode_id": {
+                            "type": "string"
+                          },
+                          "will_move": {
+                            "type": "boolean"
+                          },
+                          "reason": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "required": [
+                    "actions"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "work": {
+                    "type": "object",
+                    "properties": {
+                      "work_id": {
+                        "type": "string"
+                      },
+                      "year": {
+                        "type": "integer"
+                      },
+                      "media_type": {
+                        "type": "string"
+                      },
+                      "primary_tmdb_id": {
+                        "type": "integer"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "original_title": {
+                        "type": "string"
+                      },
+                      "anchors": {
+                        "type": "array",
+                        "items": {
+                          "type": "object"
+                        }
+                      },
+                      "siblings": {
+                        "type": "array",
+                        "items": {
+                          "type": "object"
+                        }
+                      },
+                      "segments": {
+                        "type": "array",
+                        "items": {
+                          "type": "object"
+                        }
+                      },
+                      "redirects": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "required": [
+                      "work_id",
+                      "title",
+                      "primary_tmdb_id"
+                    ]
+                  },
+                  "source_origin": {
+                    "type": "string"
+                  },
+                  "filenames": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "wanted_episodes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "work",
+                  "source_origin",
+                  "filenames",
+                  "wanted_episodes"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v7/diagnostics/export": {
+      "post": {
+        "operationId": "v7DiagnosticExport",
+        "summary": "Export deterministic diagnostic bundle",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "exported_at": {
+                      "type": "string"
+                    },
+                    "work": {
+                      "type": "object",
+                      "properties": {
+                        "work_id": {
+                          "type": "string"
+                        },
+                        "year": {
+                          "type": "integer"
+                        },
+                        "media_type": {
+                          "type": "string"
+                        },
+                        "primary_tmdb_id": {
+                          "type": "integer"
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "original_title": {
+                          "type": "string"
+                        },
+                        "anchors": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          }
+                        },
+                        "siblings": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          }
+                        },
+                        "segments": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          }
+                        },
+                        "redirects": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "work_id",
+                        "title",
+                        "primary_tmdb_id"
+                      ]
+                    },
+                    "inputs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "source_origin": {
+                            "type": "string"
+                          },
+                          "raw_text": {
+                            "type": "string"
+                          },
+                          "source_tmdb_id": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "source_origin",
+                          "raw_text"
+                        ]
+                      }
+                    },
+                    "results": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  },
+                  "required": [
+                    "exported_at",
+                    "work",
+                    "inputs",
+                    "results"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "work": {
+                    "type": "object",
+                    "properties": {
+                      "work_id": {
+                        "type": "string"
+                      },
+                      "year": {
+                        "type": "integer"
+                      },
+                      "media_type": {
+                        "type": "string"
+                      },
+                      "primary_tmdb_id": {
+                        "type": "integer"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "original_title": {
+                        "type": "string"
+                      },
+                      "anchors": {
+                        "type": "array",
+                        "items": {
+                          "type": "object"
+                        }
+                      },
+                      "siblings": {
+                        "type": "array",
+                        "items": {
+                          "type": "object"
+                        }
+                      },
+                      "segments": {
+                        "type": "array",
+                        "items": {
+                          "type": "object"
+                        }
+                      },
+                      "redirects": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "required": [
+                      "work_id",
+                      "title",
+                      "primary_tmdb_id"
+                    ]
+                  },
+                  "inputs": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "source_origin": {
+                          "type": "string"
+                        },
+                        "raw_text": {
+                          "type": "string"
+                        },
+                        "source_tmdb_id": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "source_origin",
+                        "raw_text"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "work",
+                  "inputs"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v7/pan115/circuit": {
+      "get": {
+        "operationId": "v7CircuitState",
+        "summary": "Circuit state",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "open": {
+                      "type": "boolean"
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "tripped_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  },
+                  "required": [
+                    "open",
+                    "reason"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v7/pan115/circuit/reset": {
+      "post": {
+        "operationId": "v7CircuitReset",
+        "summary": "Reset circuit",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "open": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "open"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Evidence or operation conflict"
+          },
+          "503": {
+            "description": "Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v7/events": {
+      "get": {
+        "operationId": "v7Events",
+        "summary": "Console event stream",
+        "responses": {
+          "200": {
+            "description": "Server-sent events",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
           }
         }
       }

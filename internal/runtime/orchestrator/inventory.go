@@ -122,18 +122,20 @@ func (o *Orchestrator) runInventorySchedules(ctx context.Context, now time.Time)
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, d := range all {
 		id := fmt.Sprintf("asched_%x", sha256.Sum256([]byte(d.id+"@"+d.at.UTC().Format(time.RFC3339Nano))))
 		if _, err = o.enqueueInventory(ctx, d.id, "asset_inventory_scan", "scheduled", id); err != nil {
-			return err
+			errs = append(errs, err)
+			continue
 		}
 		v, _ := json.Marshal(InventorySchedule{true, NextInventory(now)})
 		if err = o.store.Core.Write(ctx, func(c context.Context, tx *sql.Tx) error {
 			_, e := tx.ExecContext(c, "UPDATE app_config SET value_json=?,updated_at=? WHERE section='inventory_schedule' AND key=? AND value_json=?", string(v), now.UTC().Format(time.RFC3339Nano), d.id, d.raw)
 			return e
 		}); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }

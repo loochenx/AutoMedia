@@ -27,7 +27,7 @@ func (s *Server) manualGaps(ctx context.Context, sub string) ([]gapTarget, error
 	rows, err := s.store.Core.ReadDB().QueryContext(ctx, `SELECT e.id,e.season_number,e.episode_number
  FROM subscription s JOIN media_work w ON w.id=s.work_id JOIN media_episode e ON e.work_id=w.id
  WHERE s.id=? AND s.status='active' AND (w.media_type='movie' OR (`+pipeline.MatchesScopeSQL+`))
- AND `+pipeline.ValidAirDateSQL+` AND e.air_date<=? AND NOT `+pipeline.HistoricalHoldSQL+`
+ AND `+pipeline.EligibleAirDateSQL+` AND NOT `+pipeline.HistoricalHoldSQL+`
  AND NOT EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=w.id AND a.episode_id=e.id AND a.status IN ('active','unverified'))
  ORDER BY e.season_number,e.episode_number`, sub, pipeline.SubscriptionToday())
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path"
 	"path/filepath"
 	"sort"
@@ -22,6 +23,7 @@ var (
 	ErrTargetScopeChanged         = errors.New("subscription target changed before delivery")
 	ErrSpecNotMet                 = errors.New("wash file failed media spec verification")
 	ErrTransferIdempotentConflict = errors.New("transfer idempotency key already active or completed")
+	ErrOfflineAcquisitionUnproven = errors.New("offline acquisition lacks durable original account and task evidence")
 	ErrUnknownRemotePending       = errors.New("transfer is in unknown_remote state and requires manual verification")
 )
 
@@ -191,6 +193,12 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 	if err := operationgate.Check(ctx); err != nil {
 		return res, err
 	}
+	// Offline submissions lack a proven receive boundary, selected-file scope
+	// and a durable provider task receipt. Stop before any provider/ledger I/O.
+	if req.Mode == storage.AcquireOfflineDownload {
+		return res, ErrOfflineAcquisitionUnproven
+	}
+
 	mount, err := e.pinStorage(req)
 	if err != nil {
 		return res, err
@@ -373,6 +381,7 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 	// Step 3: Acquire content into isolated temp dir.
 	var acqRes storage.AcquireResult
 	enteredAcquire := false
+	receiveBoundaryCrossed := false
 	err = e.coord.Do(ctx, pri, func(c context.Context) error {
 		// Check the complete, unchanged target set inside the paced remote
 		// operation, immediately before submission. Never shrink this set under
@@ -401,7 +410,11 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 						return err
 					}
 				}
-				return mount.check()
+				if err := mount.check(); err != nil {
+					return err
+				}
+				receiveBoundaryCrossed = true
+				return nil
 			}, Mode: req.Mode, SourceURL: req.SourceURL, AccessCode: req.AccessCode, TargetDirID: isolatedDirID, IdempotencyID: req.IdempotencyKey,
 		}
 		exact, err := needsSelection(c)
@@ -453,6 +466,13 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 			res.TransferState = TransferUnknownRemote
 			return res, err
 		}
+		// Once the durable receive boundary has admitted a provider submission,
+		// an untyped/mixed error is not evidence that it failed safely.
+		if receiveBoundaryCrossed && !(errors.Is(err, pan115.ErrShareExpired) || errors.Is(err, pan115.ErrAccessCodeInvalid)) {
+			e.markState(ctx, req.TransferID, TransferUnknownRemote, err.Error())
+			res.TransferState = TransferUnknownRemote
+			return res, err
+		}
 		if !enteredAcquire && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
 			err = fmt.Errorf("%w: %w", pan115.ErrSharePreflight, err)
 		}
@@ -477,9 +497,11 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		return res, err
 	}
 	if !acqRes.Completed {
-		e.markState(ctx, req.TransferID, TransferPolling, "")
-		res.TransferState = TransferPolling
-		return res, nil
+		// Never poll an account-wide offline queue automatically. A reply
+		// which cannot yet prove the submitted content remains protected.
+		e.markState(ctx, req.TransferID, TransferUnknownRemote, "provider completion not established")
+		res.TransferState = TransferUnknownRemote
+		return res, ErrUnknownRemotePending
 	}
 
 	// Once accepted, any interruption requires reconciliation against the original directory.
@@ -577,13 +599,17 @@ func (e *Executor) deliverFiles(ctx context.Context, req BatchExecutionRequest, 
 			SourceOrigin: req.SourceOrigin,
 			RawText:      f.Name,
 		})
-		if !resolved.Matched && resolved.Reason == "title_mismatch" && f.Path != "" && f.Path != f.Name && identity.NumberOnlyFilename(f.Name) {
-			// Check the real parent path inside the share only; NEVER fabricate work title prefixes.
-			resolved = identity.ResolveDeterministically(req.WorkCtx, identity.ResolveInput{
-				SourceOrigin: req.SourceOrigin,
-				RawText:      f.Path,
-			})
+		if !resolved.Matched && resolved.Reason == "title_mismatch" && f.Path != "" && f.Path != f.Name {
+			// Exact parent identity only; never parse the whole path as a title.
+			if dir := path.Dir(f.Path); dir != "." && dir != "/" {
+				if identity.NumberOnlyFilename(f.Name) {
+					resolved = identity.ResolveParentWithNumberedEpisode(req.WorkCtx, req.SourceOrigin, dir, f.Name)
+				} else {
+					resolved = identity.ResolveParentWithBareEpisode(req.WorkCtx, req.SourceOrigin, dir, f.Name)
+				}
+			}
 		}
+
 		if req.ManualDecision != nil {
 			ep, ok := req.decidedCoordinate(ctx, f)
 			if !ok {
@@ -721,7 +747,10 @@ func (e *Executor) deliverFiles(ctx context.Context, req BatchExecutionRequest, 
 		}
 		if e.emby != nil && operationgate.Check(ctx) == nil {
 			if embyPath, mErr := e.paths.LocalSTRMToEmby(localSTRM); mErr == nil {
-				_ = e.emby.RefreshPath(ctx, embyPath)
+				if rErr := e.emby.RefreshPath(ctx, embyPath); rErr != nil {
+					slog.Warn("emby refresh failed", "path", embyPath, "error", rErr)
+					e.publish("emby.refresh_failed", map[string]any{"path": embyPath, "error": rErr.Error()})
+				}
 			}
 		}
 

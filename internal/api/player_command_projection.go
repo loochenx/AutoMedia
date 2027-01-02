@@ -48,14 +48,14 @@ func (s *Server) drainPlayerCommands(ctx context.Context, store *db.DualStore) (
 	}
 	return true, nil
 }
-func (s *Server) startPlayerProjection(store *db.DualStore) {
+func (s *Server) startPlayerProjection(store *db.DualStore) bool {
 	if store == nil || store.Core == nil || store.Runtime == nil {
-		return
+		return false
 	}
 	s.playerProjectionWorkerMu.Lock()
 	if s.playerProjectionStore == store {
 		s.playerProjectionWorkerMu.Unlock()
-		return
+		return false
 	}
 	if s.playerProjectionCancel != nil {
 		s.playerProjectionCancel()
@@ -95,6 +95,7 @@ func (s *Server) startPlayerProjection(store *db.DualStore) {
 			}
 		}
 	}()
+	return true
 }
 func flushPlayerCommands(ctx context.Context, store *db.DualStore) (int, error) {
 	type cmd struct{ id, sub, verb, status, created string }

@@ -183,10 +183,35 @@ type DualStore struct {
 
 func (ds *DualStore) SourceRequests() *SourceRequestScope { return &ds.sourceRequests }
 
-// PruneBackups retains only the newest keepCount backup files matching prefix in dir.
+// Mark a new snapshot as managed by this backup writer with an inode-bound
+// hardlink. A name or timestamp alone is never authority to delete a file.
+// Existing pre-marker backups and manually copied snapshots remain untouched.
+func backupOwnershipPath(dir, name string) string {
+	return filepath.Join(dir, ".automedia-managed-"+name)
+}
+
+func managedBackup(dir, name string) bool {
+	path := filepath.Join(dir, name)
+	data, err := os.Lstat(path)
+	if err != nil || !data.Mode().IsRegular() || data.Mode().Perm() != 0600 {
+		return false
+	}
+	marker, err := os.Lstat(backupOwnershipPath(dir, name))
+	return err == nil && marker.Mode().IsRegular() && os.SameFile(data, marker)
+}
+
+// PruneBackups retains the newest keepCount managed timestamped snapshots.
+// Foreign files, legacy backups, symlinks and replaced snapshot paths survive.
 func PruneBackups(dir, prefix string, keepCount int) ([]string, error) {
 	if keepCount <= 0 {
 		keepCount = 7
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0022 != 0 {
+		return nil, errors.New("backup directory is not exclusively writable")
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -194,8 +219,16 @@ func PruneBackups(dir, prefix string, keepCount int) ([]string, error) {
 	}
 	var matched []string
 	for _, e := range entries {
-		if !e.IsDir() && strings.HasPrefix(e.Name(), prefix) && strings.HasSuffix(e.Name(), ".db") {
-			matched = append(matched, e.Name())
+		name := e.Name()
+		if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".db") {
+			continue
+		}
+		stamp := strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".db")
+		if ts, err := time.Parse("20060102-150405", stamp); err != nil || ts.Format("20060102-150405") != stamp {
+			continue
+		}
+		if managedBackup(dir, name) {
+			matched = append(matched, name)
 		}
 	}
 	sort.Strings(matched) // timestamped names sort oldest -> newest
@@ -204,11 +237,17 @@ func PruneBackups(dir, prefix string, keepCount int) ([]string, error) {
 		return removed, nil
 	}
 	for _, name := range matched[:len(matched)-keepCount] {
+		if !managedBackup(dir, name) {
+			continue
+		}
 		full := filepath.Join(dir, name)
 		if err := os.Remove(full); err != nil {
 			return removed, err
 		}
 		removed = append(removed, name)
+		if err := os.Remove(backupOwnershipPath(dir, name)); err != nil {
+			return removed, err
+		}
 	}
 	return removed, nil
 }

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -67,6 +68,7 @@ func decodeRecovery(id, raw string) (disabledRecoveryDTO, bool) {
 func (s *Server) registerDisabledRecovery() {
 	s.mux.HandleFunc("GET /api/v1/config/disabled-recovery/{group}", s.withV6Auth(s.listDisabledRecovery))
 	s.mux.HandleFunc("PATCH /api/v1/config/disabled-recovery/{group}/{id}", s.withV6Auth(s.renameDisabledRecovery))
+	s.mux.HandleFunc("DELETE /api/v1/config/disabled-recovery/{group}/{id}", s.withV6Auth(s.deleteDisabledRecovery))
 }
 func recoveryFailure(w http.ResponseWriter, code int, detail string) {
 	WriteJSON(w, code, map[string]string{"detail": detail})
@@ -183,4 +185,56 @@ func (s *Server) renameDisabledRecovery(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	WriteJSON(w, 200, d)
+}
+
+func (s *Server) deleteDisabledRecovery(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil || s.store.Core == nil || s.isShadowMode() {
+		recoveryFailure(w, 409, "当前不可删除")
+		return
+	}
+	id, g := r.PathValue("id"), r.PathValue("group")
+	if !recoveryID.MatchString(id) || !recoveryGroups[g] {
+		recoveryFailure(w, 404, "此配置不存在")
+		return
+	}
+	expectedVersion, versionErr := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("editVersion")))
+	if versionErr != nil || expectedVersion < 1 || len(r.URL.Query()["editVersion"]) != 1 {
+		recoveryFailure(w, 400, "删除前请核对配置版本")
+		return
+	}
+	stale := errors.New("stale")
+	err := s.store.Core.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		var raw string
+		if e := tx.QueryRowContext(ctx, "SELECT value_json FROM app_config WHERE section=? AND key=?", disabledRecoverySection, id).Scan(&raw); e != nil {
+			return e
+		}
+		d, ok := decodeRecovery(id, raw)
+		if !ok || d.Group != g {
+			return sql.ErrNoRows
+		}
+		if d.EditVersion != expectedVersion {
+			return stale
+		}
+		res, e := tx.ExecContext(ctx, "DELETE FROM app_config WHERE section=? AND key=? AND value_json=?", disabledRecoverySection, id, raw)
+		if e != nil {
+			return e
+		}
+		if n, rErr := res.RowsAffected(); rErr != nil || n != 1 {
+			return stale
+		}
+		return nil
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		recoveryFailure(w, 404, "此配置不存在")
+		return
+	}
+	if errors.Is(err, stale) {
+		recoveryFailure(w, 409, "配置已变更，请刷新后重试")
+		return
+	}
+	if err != nil {
+		recoveryFailure(w, 503, "未能删除配置")
+		return
+	}
+	WriteJSON(w, 200, map[string]any{"deleted": true, "id": id, "group": g})
 }

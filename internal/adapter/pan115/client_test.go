@@ -142,3 +142,107 @@ func TestSelectedShareReceivePostsOnlySnapshotLeafIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestReadShareDoesNotPaginateOrSubmitPartialSnapshot(t *testing.T) {
+	var offsets []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/share/snap" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		off := r.URL.Query().Get("offset")
+		offsets = append(offsets, off)
+		list := make([]map[string]any, 0, 100)
+		if off == "0" {
+			for i := 0; i < 100; i++ {
+				list = append(list, map[string]any{"fid": 1000 + i, "n": "EP.mkv"})
+			}
+		} else {
+			for i := 0; i < 25; i++ {
+				list = append(list, map[string]any{"fid": 2000 + i, "n": "EP.mkv"})
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"state":      true,
+			"share_code": "paged",
+			"cid":        0,
+			"data": map[string]any{
+				"shareCode": "paged",
+				"offset":    0,
+				"count":     125,
+				"list":      list,
+			},
+		})
+	}))
+	defer srv.Close()
+
+	c := NewClient(ClientConfig{WebAPIBase: srv.URL}, NewCoordinator(0, nil))
+	_, err := c.Acquire(context.Background(), storage.AcquireRequest{SourceURL: "code115://paged", Mode: storage.AcquireShareReceive, TargetDirID: "1"})
+	if !errors.Is(err, ErrSharePreflight) || len(offsets) != 1 || offsets[0] != "0" {
+		t.Fatalf("partial snapshot should not submit or request a second page: %v %v", err, offsets)
+	}
+
+	offsets = nil
+	_, err = c.readShare(context.Background(), storage.AcquireRequest{SourceURL: "code115://paged"}, true)
+	if err != nil {
+		t.Fatalf("strict readShare: %v", err)
+	}
+	if len(offsets) != 1 || offsets[0] != "0" {
+		t.Fatalf("strict readShare must only fetch first snapshot, got offsets=%v", offsets)
+	}
+}
+
+func TestListFoldersAndProbeDirExists(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/files":
+			if r.URL.Query().Get("cid") == "99" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"state": true,
+					"path": []map[string]any{
+						{"cid": "0", "name": "根目录"},
+						{"cid": "99", "name": "Media"},
+					},
+					"data": []map[string]any{
+						{"cid": "101", "n": "TV", "file_type": "0"},
+						{"fid": "555", "cid": "99", "n": "movie.mkv", "file_type": "1"},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": false, "error": "请先登录"})
+		case "/files/getid":
+			if r.URL.Query().Get("path") == "/Media" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "id": "99"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": false, "error": "not found"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(ClientConfig{WebAPIBase: srv.URL}, NewCoordinator(0, nil))
+	if _, err := c.ListFolders(context.Background(), "abc"); err == nil {
+		t.Fatal("expected error for non-digit cid")
+	}
+	listing, err := c.ListFolders(context.Background(), "99")
+	if err != nil {
+		t.Fatalf("ListFolders: %v", err)
+	}
+	if listing.CurrentCID != "99" || listing.CurrentPath != "/Media" || len(listing.Crumbs) != 2 || len(listing.Folders) != 1 || listing.Folders[0].Name != "TV" {
+		t.Fatalf("unexpected listing: %+v", listing)
+	}
+	if _, err := c.ListFolders(context.Background(), "0"); !errors.Is(err, ErrAuthExpired) {
+		t.Fatalf("expected ErrAuthExpired, got %v", err)
+	}
+	exists, err := c.ProbeDirExists(context.Background(), "/Media")
+	if err != nil || !exists {
+		t.Fatalf("ProbeDirExists(/Media) = %v %v", exists, err)
+	}
+	exists, err = c.ProbeDirExists(context.Background(), "/Missing")
+	if err != nil || exists {
+		t.Fatalf("ProbeDirExists(/Missing) = %v %v", exists, err)
+	}
+}

@@ -473,7 +473,11 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete one disabled historical configuration
+         * @description Delete one inert historical reference using its current editVersion; unversioned or stale requests cannot delete.
+         */
+        delete: operations["deleteDisabledRecovery"];
         options?: never;
         head?: never;
         patch: operations["renameDisabledRecovery"];
@@ -572,7 +576,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Folders */
+        /**
+         * Folders
+         * @description One bounded directory read using the explicitly bound configured 115 account; no read on foreign accounts, shadow or provider protection.
+         */
         get: operations["folders_api_v1_drives_115_folders_get"];
         put?: never;
         post?: never;
@@ -700,7 +707,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Check Capabilities */
+        /**
+         * Check Capabilities
+         * @description One authorized root directory observation; no remote write, retry or bulk scanning. Unknown results are not invalid credentials.
+         */
         post: operations["check_capabilities_api_v1_drives__drive_id__capabilities_check_post"];
         delete?: never;
         options?: never;
@@ -717,7 +727,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Test Drive */
+        /**
+         * Test Drive
+         * @description One authorized root directory observation; no remote write, retry or bulk scanning. Unknown results are not invalid credentials.
+         */
         post: operations["test_drive_api_v1_drives__drive_id__test_post"];
         delete?: never;
         options?: never;
@@ -1108,10 +1121,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Observations */
+        /**
+         * Observations
+         * @description Returns locally stored transfer facts only. No provider request, directory enumeration, or task polling. Completion requires a matching immutable delivery receipt for the original order, episode, transfer and account.
+         */
         get: operations["observations_api_v1_jobs__job_id__transfer_observations_get"];
         put?: never;
-        /** Observe Transfer */
+        /**
+         * Observe Transfer
+         * @description Returns locally stored transfer facts only. No provider request, directory enumeration, or task polling. Completion requires a matching immutable delivery receipt for the original order, episode, transfer and account.
+         */
         post: operations["observe_transfer_api_v1_jobs__job_id__transfer_observations_post"];
         delete?: never;
         options?: never;
@@ -1496,7 +1515,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cancel Unused Plan */
+        /**
+         * Cancel Unused Plan
+         * @description Cancel only a persisted unused review/search item of the scoped preview at its expected version. Never execute a replacement or acquire a resource. Cancelled items are excluded from candidate selection and grouped previews; existing local authorization receipts prevent cancellation.
+         */
         post: operations["cancel_unused_plan_api_v1_organize_plans__key__cancel_post"];
         delete?: never;
         options?: never;
@@ -1815,7 +1837,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read */
+        /**
+         * Read
+         * @description Reevaluates one explicit source coordinate using current Core1 identity evidence. Cached catalog coverage that disagrees with the live resolver remains ambiguous; unsupported preview modes fail closed.
+         */
         get: operations["read_api_v1_resources__resource_id__episode_resolution_get"];
         /** Confirm */
         put: operations["confirm_api_v1_resources__resource_id__episode_resolution_put"];
@@ -2597,10 +2622,7 @@ export interface paths {
         put?: never;
         /**
          * Generate Strm
-         * @description Walk the 115 media folder and, in a write mode, act on the diff.
-         *
-         *     ``takeover`` claims .strm files another tool wrote, so it stays a
-         *     deliberate request rather than a default: nothing in the UI sends it.
+         * @description Bulk STRM mutation is currently protected: no file is changed without immutable delivery evidence, exclusive root binding and a per-file confirmation plan.
          */
         post: operations["generate_strm_api_v1_system_strm_generate_post"];
         delete?: never;
@@ -2748,7 +2770,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Rebuild Strm */
+        /**
+         * Rebuild Strm
+         * @description Bulk STRM mutation is currently protected: no file is changed without immutable delivery evidence, exclusive root binding and a per-file confirmation plan.
+         */
         post: operations["rebuild_strm_api_v1_system_strm_rebuild_post"];
         delete?: never;
         options?: never;
@@ -4532,6 +4557,162 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/subscriptions/airing/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reset airing protection */
+        post: operations["resetAiringProtection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/external-sources/protection/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reset external source protection */
+        post: operations["resetSourceProtection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{taskId}/release-unknown-remote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Inspect request to release one unknown remote task (currently protected)
+         * @description A human reason alone does not prove provider non-acceptance. The route currently returns conflict and preserves the task, remote evidence, and deduplication fence; it cannot authorize a new transfer.
+         */
+        post: operations["releaseUnknownRemote"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v7/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Runtime health */
+        get: operations["v7Health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v7/diagnostics/dry-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Deterministic dry-run (no changes) */
+        post: operations["v7DryRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v7/diagnostics/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Export deterministic diagnostic bundle */
+        post: operations["v7DiagnosticExport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v7/pan115/circuit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Circuit state */
+        get: operations["v7CircuitState"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v7/pan115/circuit/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reset circuit */
+        post: operations["v7CircuitReset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v7/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Console event stream */
+        get: operations["v7Events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -5353,7 +5534,10 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** DriveCapabilitiesResult */
+        /**
+         * DriveCapabilitiesResult
+         * @description Only directory entries observed on the bounded first root page are deemed present; other paths remain unknown.
+         */
         DriveCapabilitiesResult: {
             capabilities?: components["schemas"]["Pan115Capabilities"] | null;
             /** Checkedat */
@@ -5370,6 +5554,13 @@ export interface components {
             nextCheckAt?: string | null;
             /** Useragentconfigured */
             userAgentConfigured?: boolean | null;
+            roots?: {
+                [key: string]: {
+                    path: string;
+                    exists: boolean | null;
+                };
+            };
+            ok?: boolean;
         } & {
             [key: string]: unknown;
         };
@@ -5605,20 +5796,24 @@ export interface components {
             statementId: string;
             status: components["schemas"]["ResolutionStatus"];
         };
-        /** EpisodeResolutionCommand */
+        /**
+         * EpisodeResolutionCommand
+         * @description v7 confirms exactly one server-derived canonical coordinate from the current Core1 identity snapshot and matching catalog evidence. The statement ID binds the live blocked siblings, anchors, finite numbering segments, redirects, source and resolver result. A changed mapping or source invalidates a preview; alternative numbering modes remain reserved.
+         */
         EpisodeResolutionCommand: {
             /** Episodes */
             episodes: number[];
             /** Expectedrevision */
             expectedRevision: number;
             /** Expectedtargets */
-            expectedTargets?: components["schemas"]["EpisodeConfirmationTarget"][];
+            expectedTargets: components["schemas"]["EpisodeConfirmationTarget"][];
             /**
              * Mode
+             * @description Only auto is currently executable in v7.
              * @default auto
              * @enum {string}
              */
-            mode?: "auto" | "native" | "continuous" | "seasonal";
+            mode: "auto" | "native" | "continuous" | "seasonal";
             /** Originid */
             originId: string;
             /** Sourcetmdbid */
@@ -10471,7 +10666,10 @@ export interface components {
             /** Scopekey */
             scopeKey: string;
         };
-        /** TransferObservationView */
+        /**
+         * TransferObservationView
+         * @description Only a matching immutable order/episode/account-bound receipt can yield resolved/completed. No provider probe control is emitted when the original scope is unavailable.
+         */
         TransferObservationView: {
             /**
              * Availability
@@ -11378,6 +11576,11 @@ export interface components {
             /** @enum {string} */
             action: "cancel" | "reconcile";
         };
+        OrganizeCancelCommand: {
+            operationId: string;
+            version: number;
+            runId?: string;
+        };
     };
     responses: never;
     parameters: never;
@@ -12246,6 +12449,70 @@ export interface operations {
             };
         };
     };
+    deleteDisabledRecovery: {
+        parameters: {
+            query: {
+                editVersion: number;
+            };
+            header?: never;
+            path: {
+                group: "telegram_channels" | "external_sources" | "operation_schedule" | "inventory_schedule";
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        deleted: boolean;
+                        id: string;
+                        group: string;
+                    };
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Evidence or operation conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     renameDisabledRecovery: {
         parameters: {
             query?: never;
@@ -12449,6 +12716,7 @@ export interface operations {
             query?: {
                 cid?: string;
                 drive_id?: string | null;
+                driveId?: string;
             };
             header?: never;
             path?: never;
@@ -12465,6 +12733,13 @@ export interface operations {
                     "application/json": components["schemas"]["Pan115FolderPage"];
                 };
             };
+            /** @description Unbound account, shadow mode or protected provider */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -12473,6 +12748,20 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description No configured provider probe client; no provider request */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No safe provider result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -12717,6 +13006,20 @@ export interface operations {
                     "application/json": components["schemas"]["DriveCapabilitiesResult"];
                 };
             };
+            /** @description Drive account is not bound */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Shadow mode or protected account */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -12725,6 +13028,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description No configured provider probe client; no provider request */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -12748,6 +13058,20 @@ export interface operations {
                     "application/json": components["schemas"]["DriveTestResult"];
                 };
             };
+            /** @description Drive account is not bound */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Shadow mode or protected account */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -12756,6 +13080,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description No configured provider probe client; no provider request */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -13523,6 +13854,13 @@ export interface operations {
                     "application/json": components["schemas"]["TransferObservationView"];
                 };
             };
+            /** @description Unknown task */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -13531,6 +13869,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Unavailable local evidence */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -13558,6 +13903,13 @@ export interface operations {
                     "application/json": components["schemas"]["TransferObservationView"];
                 };
             };
+            /** @description Unknown task */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -13566,6 +13918,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Unavailable local evidence */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -14161,7 +14520,9 @@ export interface operations {
     };
     detail_api_v1_organize_plans__key__get: {
         parameters: {
-            query?: never;
+            query?: {
+                runId?: string;
+            };
             header?: never;
             path: {
                 key: string;
@@ -14170,14 +14531,36 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": {
+                        id: string;
+                        runId: string;
+                        state: string;
+                        version: number;
+                        item: {
+                            [key: string]: unknown;
+                        } | null;
+                    };
                 };
+            };
+            /** @description Plan not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Multiple plans share this item ID; specify runId */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -14201,18 +14584,35 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Command"];
+                "application/json": components["schemas"]["OrganizeCancelCommand"];
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": {
+                        id: string;
+                        version: number;
+                    };
                 };
+            };
+            /** @description Plan not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description State, owner scope, or expected version changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -14900,6 +15300,13 @@ export interface operations {
                     "application/json": components["schemas"]["EpisodeResolutionPage"];
                 };
             };
+            /** @description Source, revision, target, or mode no longer valid */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -14934,6 +15341,20 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["EpisodeResolutionAccepted"];
                 };
+            };
+            /** @description Malformed or unsupported declaration */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Live source, identity evidence, revision or target has changed or is no longer verifiable */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -16865,14 +17286,12 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Unsafe or unverified bulk STRM operation; no files written. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["AsyncJobAccepted"];
-                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -17172,14 +17591,12 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Unsafe or unverified bulk STRM operation; no files written. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["AsyncJobAccepted"];
-                };
+                content?: never;
             };
         };
     };
@@ -19701,18 +20118,35 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Command"];
+                "application/json": components["schemas"]["OrganizeCancelCommand"];
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description OK */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": {
+                        id: string;
+                        version: number;
+                    };
                 };
+            };
+            /** @description Plan not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description State, owner scope, or expected version changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -20832,6 +21266,516 @@ export interface operations {
             };
             /** @description Could not verify result */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    resetAiringProtection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        resetRows: number;
+                    };
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Evidence or operation conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    resetSourceProtection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                    };
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Evidence or operation conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    releaseUnknownRemote: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                taskId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    confirm: boolean;
+                    reason: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Task not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Original provider evidence is missing or task state is incompatible; no lock is released. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    v7Health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        status: string;
+                        version: string;
+                    };
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Evidence or operation conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    v7DryRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    work: {
+                        work_id: string;
+                        year?: number;
+                        media_type?: string;
+                        primary_tmdb_id: number;
+                        title: string;
+                        original_title?: string;
+                        anchors?: Record<string, never>[];
+                        siblings?: Record<string, never>[];
+                        segments?: Record<string, never>[];
+                        redirects?: {
+                            [key: string]: string;
+                        };
+                    };
+                    source_origin: string;
+                    filenames: string[];
+                    wanted_episodes: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        actions: {
+                            raw_filename?: string;
+                            matched?: boolean;
+                            canonical_episode_id?: string;
+                            will_move?: boolean;
+                            reason?: string;
+                        }[];
+                    };
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Evidence or operation conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    v7DiagnosticExport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    work: {
+                        work_id: string;
+                        year?: number;
+                        media_type?: string;
+                        primary_tmdb_id: number;
+                        title: string;
+                        original_title?: string;
+                        anchors?: Record<string, never>[];
+                        siblings?: Record<string, never>[];
+                        segments?: Record<string, never>[];
+                        redirects?: {
+                            [key: string]: string;
+                        };
+                    };
+                    inputs: {
+                        source_origin: string;
+                        raw_text: string;
+                        source_tmdb_id?: number;
+                    }[];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        exported_at: string;
+                        work: {
+                            work_id: string;
+                            year?: number;
+                            media_type?: string;
+                            primary_tmdb_id: number;
+                            title: string;
+                            original_title?: string;
+                            anchors?: Record<string, never>[];
+                            siblings?: Record<string, never>[];
+                            segments?: Record<string, never>[];
+                            redirects?: {
+                                [key: string]: string;
+                            };
+                        };
+                        inputs: {
+                            source_origin: string;
+                            raw_text: string;
+                            source_tmdb_id?: number;
+                        }[];
+                        results: Record<string, never>[];
+                    };
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Evidence or operation conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    v7CircuitState: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        open: boolean;
+                        reason: string;
+                        /** Format: date-time */
+                        tripped_at?: string;
+                    };
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Evidence or operation conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    v7CircuitReset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        open: boolean;
+                    };
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Evidence or operation conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    v7Events: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Server-sent events */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description Authentication required */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

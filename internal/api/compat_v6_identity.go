@@ -341,7 +341,7 @@ func (s *Server) handleV6SubscriptionHistory(w http.ResponseWriter, r *http.Requ
 	subID := r.PathValue("id")
 	items := make([]map[string]any, 0)
 	if s.store == nil || s.store.Core == nil || s.store.Runtime == nil {
-		WriteJSON(w, http.StatusOK, map[string]any{"items": items, "nextOffset": nil})
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "订阅历史暂不可用"})
 		return
 	}
 
@@ -355,22 +355,31 @@ func (s *Server) handleV6SubscriptionHistory(w http.ResponseWriter, r *http.Requ
 	}
 
 	var tmdbID int
-	_ = s.store.Core.ReadDB().QueryRowContext(r.Context(), `
-		SELECT w.primary_tmdb_id
+	var workID string
+	lookupErr := s.store.Core.ReadDB().QueryRowContext(r.Context(), `
+		SELECT w.primary_tmdb_id,w.id
 		FROM subscription s
 		JOIN media_work w ON w.id = s.work_id
 		WHERE s.id = ?
-	`, subID).Scan(&tmdbID)
+	`, subID).Scan(&tmdbID, &workID)
+	if errors.Is(lookupErr, sql.ErrNoRows) {
+		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "订阅不存在"})
+		return
+	}
+	if lookupErr != nil {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "无法核对订阅历史"})
+		return
+	}
 
 	rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
-		SELECT id, COALESCE(episode_id, ''), status, updated_at
+		SELECT id, COALESCE(canonical_episode_id, ''), status, updated_at
 		FROM acquisition_order
-		WHERE subscription_id = ?
+		WHERE trigger_ref_id = ? AND trigger_type = 'subscription'
 		ORDER BY updated_at DESC, id DESC
 		LIMIT ? OFFSET ?
 	`, subID, limit+1, offset)
 	if err != nil {
-		WriteJSON(w, http.StatusOK, map[string]any{"items": items, "nextOffset": nil})
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "订阅历史暂不可用"})
 		return
 	}
 	defer rows.Close()
@@ -379,7 +388,8 @@ func (s *Server) handleV6SubscriptionHistory(w http.ResponseWriter, r *http.Requ
 	for rows.Next() {
 		var orderID, epID, st, updatedAt string
 		if rows.Scan(&orderID, &epID, &st, &updatedAt) != nil {
-			continue
+			WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "订阅历史记录读取失败"})
+			return
 		}
 		if len(items) == limit {
 			hasMore = true
@@ -387,9 +397,13 @@ func (s *Server) handleV6SubscriptionHistory(w http.ResponseWriter, r *http.Requ
 		}
 		sn, en := 0, 0
 		if epID != "" {
-			_ = s.store.Core.ReadDB().QueryRowContext(r.Context(),
-				`SELECT season_number, episode_number FROM media_episode WHERE id = ?`, epID,
+			err := s.store.Core.ReadDB().QueryRowContext(r.Context(),
+				`SELECT season_number, episode_number FROM media_episode WHERE id = ? AND work_id = ?`, epID, workID,
 			).Scan(&sn, &en)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "订阅历史剧集信息读取失败"})
+				return
+			}
 		}
 		row := map[string]any{
 			"id":        orderID,
@@ -408,6 +422,10 @@ func (s *Server) handleV6SubscriptionHistory(w http.ResponseWriter, r *http.Requ
 		items = append(items, row)
 	}
 
+	if err := rows.Err(); err != nil {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "订阅历史记录读取失败"})
+		return
+	}
 	var nextOffset any
 	if hasMore {
 		nextOffset = offset + limit

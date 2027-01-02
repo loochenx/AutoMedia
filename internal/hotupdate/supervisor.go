@@ -14,6 +14,8 @@ import (
 
 // The immutable parent owns no database or HTTP listener. An ordinary exit
 // cannot activate a staged release. Only a completed drain requests handoff.
+var errActivationRollback = errors.New("candidate activation pointer could not be restored")
+
 func Supervise(root, base, abi, backend, executable string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -22,13 +24,24 @@ func Supervise(root, base, abi, backend, executable string) error {
 		m, err := Open(root, base, abi, backend, trial)
 		if err == nil {
 			var activated bool
-			activated, err = runChild(ctx, m, m.Binary(executable), trial)
+			var previous Release
+			if trial {
+				p, e := Open(root, base, abi, backend, false)
+				if e != nil {
+					return e
+				}
+				previous = p.Current()
+			}
+			activated, err = runChild(ctx, m, m.Binary(executable), trial, previous)
 			if activated {
 				trial = false
 			}
 		}
 		if ctx.Err() != nil {
 			return nil
+		}
+		if errors.Is(err, errActivationRollback) {
+			return err
 		}
 		if trial {
 			slog.Error("candidate unavailable, restarting previous release")
@@ -47,7 +60,7 @@ func Supervise(root, base, abi, backend, executable string) error {
 	}
 }
 
-func runChild(ctx context.Context, m *Manager, file string, trial bool) (bool, error) {
+func runChild(ctx context.Context, m *Manager, file string, trial bool, previous Release) (bool, error) {
 	mode := "--worker"
 	if trial {
 		mode = "--candidate"
@@ -57,6 +70,7 @@ func runChild(ctx context.Context, m *Manager, file string, trial bool) (bool, e
 	var ready, send *os.File
 	var permit io.WriteCloser
 	if trial {
+		child.Env = append(os.Environ(), "AUTOMEDIA_HOTUPDATE_ACTIVATION_ACK=1")
 		var err error
 		ready, send, err = os.Pipe()
 		if err != nil {
@@ -76,32 +90,55 @@ func runChild(ctx context.Context, m *Manager, file string, trial bool) (bool, e
 	}
 	if trial {
 		send.Close()
-		ack := make(chan bool, 1)
-		go func() {
-			var b [1]byte
-			_, err := io.ReadFull(ready, b[:])
-			ack <- err == nil && b[0] == 1
-		}()
-		select {
-		case ok := <-ack:
-			if ok && ctx.Err() == nil && m.Commit() == nil {
-				_ = m.ClearFailure()
-				if _, err := permit.Write([]byte{1}); err != nil {
-					child.Process.Kill()
-					return true, child.Wait()
-				}
-				permit.Close()
-				break
+		readAck := func() <-chan bool {
+			ack := make(chan bool, 1)
+			go func() {
+				var b [1]byte
+				_, err := io.ReadFull(ready, b[:])
+				ack <- err == nil && b[0] == 1
+			}()
+			return ack
+		}
+		awaitAck := func() bool {
+			select {
+			case ok := <-readAck():
+				return ok && ctx.Err() == nil
+			case <-ctx.Done():
+				return false
+			case <-time.After(40 * time.Second):
+				return false
 			}
-			child.Process.Kill()
-			return false, child.Wait()
-		case <-ctx.Done():
-			child.Process.Kill()
-			return false, child.Wait()
-		case <-time.After(40 * time.Second):
+		}
+		// The old worker has drained. Commit the candidate pointer but keep
+		// the previous release until recovery has completed and the child has
+		// acknowledged it. No jobs or HTTP traffic are admitted meanwhile.
+		if !awaitAck() || m.Commit() != nil {
 			child.Process.Kill()
 			return false, child.Wait()
 		}
+		rollback := func() (bool, error) {
+			child.Process.Kill()
+			waitErr := child.Wait()
+			if err := m.RollbackActivation(previous); err != nil {
+				return false, errors.Join(errActivationRollback, err)
+			}
+			if waitErr == nil {
+				waitErr = ErrInvalid
+			}
+			return false, waitErr
+		}
+		if _, err := permit.Write([]byte{1}); err != nil {
+			return rollback()
+		}
+		if !awaitAck() {
+			return rollback()
+		}
+		if _, err := permit.Write([]byte{1}); err != nil {
+			return rollback()
+		}
+		permit.Close()
+		m.FinalizeActivation()
+		_ = m.ClearFailure()
 	}
 	done := make(chan error, 1)
 	go func() { done <- child.Wait() }()
@@ -116,18 +153,41 @@ func runChild(ctx context.Context, m *Manager, file string, trial bool) (bool, e
 
 // The candidate cannot schedule work or accept requests until the parent
 // acknowledges its validated boot and commits the pointer.
-func AwaitCommit() error {
+// AwaitCommitAndRecover runs recovery only after pointer commit permission.
+// A new parent can roll back a failed recovery before admitting traffic. If
+// the immutable parent predates the second acknowledgement, retain the original
+// handshake (container replacement installs the new rollback-capable parent).
+func AwaitCommitAndRecover(recover func() error) error {
 	ready := os.NewFile(3, "ready")
 	if ready == nil {
 		return ErrInvalid
 	}
 	defer ready.Close()
-	if _, err := ready.Write([]byte{1}); err != nil {
+	ack := func() error {
+		_, err := ready.Write([]byte{1})
 		return err
 	}
-	var b [1]byte
-	if _, err := io.ReadFull(os.Stdin, b[:]); err != nil || b[0] != 1 {
-		return ErrInvalid
+	permit := func() error {
+		var b [1]byte
+		if _, err := io.ReadFull(os.Stdin, b[:]); err != nil || b[0] != 1 {
+			return ErrInvalid
+		}
+		return nil
+	}
+	if err := ack(); err != nil {
+		return err
+	}
+	if err := permit(); err != nil {
+		return err
+	}
+	if err := recover(); err != nil {
+		return err
+	}
+	if os.Getenv("AUTOMEDIA_HOTUPDATE_ACTIVATION_ACK") == "1" {
+		if err := ack(); err != nil {
+			return err
+		}
+		return permit()
 	}
 	return nil
 }

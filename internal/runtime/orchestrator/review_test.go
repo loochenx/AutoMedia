@@ -317,3 +317,14 @@ func TestScopeRecheckAtActualRemoteAndDeliveryBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestSelectedOfflineLinkCannotCreateTransfer(t *testing.T) {
+	o, f := setupDelivery(t)
+	for _, link := range []string{"magnet:?xt=urn:btih:fixture", "ed2k://|file|fixture|1|hash|/"} {
+		_ = runReview(t, o, link) // even mislabeled as a share
+	}
+	var n int
+	if err := o.store.Runtime.ReadDB().QueryRow("SELECT count(*) FROM transfer_execution").Scan(&n); err != nil || n != 0 || len(f.acquiredURLs) != 0 || len(f.ensuredDirs) != 0 {
+		t.Fatalf("offline external work attempted: %d %v %v %v", n, f.acquiredURLs, f.ensuredDirs, err)
+	}
+}

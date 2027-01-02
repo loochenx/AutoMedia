@@ -22,22 +22,23 @@ type persistedUpgradeRule struct {
 }
 
 type persistedUpgradeRun struct {
-	ID            string           `json:"id"`
-	Version       int              `json:"version"`
-	RuleID        string           `json:"ruleId"`
-	Title         string           `json:"title"`
-	TMDBID        int              `json:"tmdbId"`
-	Season        *int             `json:"season"`
-	State         string           `json:"state"`
-	Policy        map[string]any   `json:"policy"`
-	Items         []map[string]any `json:"items"`
-	Delivered     int              `json:"delivered"`
-	Skipped       int              `json:"skipped"`
-	Review        int              `json:"review"`
-	Uncertain     int              `json:"uncertain"`
-	WritesEnabled bool             `json:"writesEnabled"`
-	CreatedAt     string           `json:"createdAt"`
-	UpdatedAt     string           `json:"updatedAt"`
+	ID            string                           `json:"id"`
+	Version       int                              `json:"version"`
+	RuleID        string                           `json:"ruleId"`
+	Title         string                           `json:"title"`
+	TMDBID        int                              `json:"tmdbId"`
+	Season        *int                             `json:"season"`
+	State         string                           `json:"state"`
+	Policy        map[string]any                   `json:"policy"`
+	Items         []map[string]any                 `json:"items"`
+	Delivered     int                              `json:"delivered"`
+	Skipped       int                              `json:"skipped"`
+	Review        int                              `json:"review"`
+	Uncertain     int                              `json:"uncertain"`
+	WritesEnabled bool                             `json:"writesEnabled"`
+	CancelOps     map[string]organizeCancelReceipt `json:"cancelOps,omitempty"`
+	CreatedAt     string                           `json:"createdAt"`
+	UpdatedAt     string                           `json:"updatedAt"`
 }
 
 type persistedRecycleMeta struct {
@@ -83,6 +84,8 @@ func (s *Server) registerV6UpgradeAndStorageRoutes() {
 	s.mux.HandleFunc("POST /api/v1/upgrade-runs/{key}/items/{item_id}/inspect-tracks", s.withV6Auth(s.handleV6UpgradeItemInspectTracks))
 	s.mux.HandleFunc("POST /api/v1/upgrade-runs/{key}/cancel", s.withV6Auth(s.handleV6UpgradeRunCancel))
 	s.mux.HandleFunc("POST /api/v1/upgrade-runs/{key}/confirm", s.withV6Auth(s.handleV6UpgradeRunConfirm))
+	s.mux.HandleFunc("GET /api/v1/organize-plans/{key}", s.withV6Auth(s.handleV6OrganizePlanGet))
+	s.mux.HandleFunc("POST /api/v1/organize-plans/{key}/cancel", s.withV6Auth(s.handleV6OrganizePlanCancel))
 
 	// Storage Resources & Recycle Bin
 	s.mux.HandleFunc("GET /api/v1/storage/resources", s.withV6Auth(s.handleV6StorageResources))
@@ -570,7 +573,7 @@ func (s *Server) buildUpgradePreviewRun(ctx context.Context, ruleID string, poli
 					skipped++
 				}
 
-				items = append(items, map[string]any{
+				item := map[string]any{
 					"id":         "item_" + aid,
 					"asset_id":   aid,
 					"path":       displayPath,
@@ -593,7 +596,13 @@ func (s *Server) buildUpgradePreviewRun(ctx context.Context, ruleID string, poli
 					},
 					"options":      options,
 					"acquisitions": []any{},
-				})
+				}
+				if !s.isShadowMode() && (itemState == "review" || itemState == "search") {
+					// Only this persisted, unused preview item can be cancelled;
+					// cancellation cannot authorize a replacement.
+					item["cancellablePlanVersion"] = 1
+				}
+				items = append(items, item)
 			}
 		}
 	}

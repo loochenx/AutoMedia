@@ -33,11 +33,53 @@ type Center struct {
 	expressCh    chan Job
 	unattendedCh chan Job
 
+	expressWorkers    int
+	unattendedWorkers int
+	expressRunning    atomic.Int32
+	unattendedRunning atomic.Int32
+	started           atomic.Bool
+
 	submitMu sync.RWMutex
 	draining atomic.Bool
 	ctx      context.Context
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
+}
+
+// LaneStats reports live concurrency and queue depth for one JobCenter lane.
+type LaneStats struct {
+	Slots   int `json:"slots"`
+	Running int `json:"running"`
+	Queued  int `json:"queued"`
+}
+
+// CenterStats reports live JobCenter worker state across both lanes.
+type CenterStats struct {
+	Started    bool      `json:"started"`
+	Draining   bool      `json:"draining"`
+	Express    LaneStats `json:"express"`
+	Unattended LaneStats `json:"unattended"`
+}
+
+// Stats returns a point-in-time snapshot of JobCenter worker utilization.
+func (c *Center) Stats() CenterStats {
+	if c == nil {
+		return CenterStats{}
+	}
+	return CenterStats{
+		Started:  c.started.Load(),
+		Draining: c.draining.Load(),
+		Express: LaneStats{
+			Slots:   c.expressWorkers,
+			Running: int(c.expressRunning.Load()),
+			Queued:  len(c.expressCh),
+		},
+		Unattended: LaneStats{
+			Slots:   c.unattendedWorkers,
+			Running: int(c.unattendedRunning.Load()),
+			Queued:  len(c.unattendedCh),
+		},
+	}
 }
 
 type Config struct {
@@ -86,17 +128,20 @@ func (c *Center) Start(expressWorkers, unattendedWorkers int) {
 	if unattendedWorkers <= 0 {
 		unattendedWorkers = 2
 	}
+	c.expressWorkers = expressWorkers
+	c.unattendedWorkers = unattendedWorkers
+	c.started.Store(true)
 	for i := 0; i < expressWorkers; i++ {
 		c.wg.Add(1)
-		go c.worker(c.expressCh)
+		go c.worker(c.expressCh, &c.expressRunning)
 	}
 	for i := 0; i < unattendedWorkers; i++ {
 		c.wg.Add(1)
-		go c.worker(c.unattendedCh)
+		go c.worker(c.unattendedCh, &c.unattendedRunning)
 	}
 }
 
-func (c *Center) worker(ch <-chan Job) {
+func (c *Center) worker(ch <-chan Job, running *atomic.Int32) {
 	defer c.wg.Done()
 	for {
 		select {
@@ -107,7 +152,9 @@ func (c *Center) worker(ch <-chan Job) {
 				return
 			}
 			if job.Run != nil {
+				running.Add(1)
 				_ = job.Run(c.ctx)
+				running.Add(-1)
 			}
 		}
 	}

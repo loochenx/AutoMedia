@@ -124,6 +124,12 @@ func (o *Orchestrator) protectSource(ctx context.Context, key, version string, w
 	return errSourceProtection
 }
 
+// ResetSourceProtection is intentionally fail-closed. A bulk reset cannot
+// establish that a provider's Retry-After or challenge has actually ended.
+func (o *Orchestrator) ResetSourceProtection(ctx context.Context) error {
+	return errors.New("来源保护仍须遵守原有冷却时间及账号核验；不支持批量解除")
+}
+
 // ProbeExternalSource is an explicit connectivity test, not a discovery job.
 // Its protective response is shared with scheduled searches and survives restarts.
 // lockSource admits exactly one source request/lookup at a time, with a

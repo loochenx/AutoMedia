@@ -124,7 +124,7 @@ func (o *Orchestrator) ManualWork(ctx context.Context, sub string) (identity.Wor
 	var category string
 	err := o.store.Core.ReadDB().QueryRowContext(ctx, `SELECT w.id,w.title,w.original_title,w.media_type,w.primary_tmdb_id,coalesce(w.year,0),coalesce(json_extract(s.quality_policy_json,'$.category'),'') FROM subscription s JOIN media_work w ON w.id=s.work_id WHERE s.id=? AND s.status='active'`, sub).Scan(&w.WorkID, &w.Title, &w.OriginalTitle, &w.MediaType, &w.PrimaryTMDBID, &w.Year, &category)
 	if err == nil {
-		w.Siblings = o.loadBlockedSiblings(ctx, w.WorkID)
+		err = o.loadWorkIdentityContext(ctx, &w)
 	}
 	return w, category, err
 }

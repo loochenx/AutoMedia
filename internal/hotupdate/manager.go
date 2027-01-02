@@ -175,9 +175,24 @@ func (m *Manager) Commit() error {
 	if err := os.Rename(filepath.Join(m.root, "pending.json"), filepath.Join(m.root, "active.json")); err != nil {
 		return err
 	}
-	m.cleanup(m.Current())
 	return nil
 }
+
+// RollbackActivation restores the previous pointer before any candidate
+// request or scheduled job is admitted. Neither layer has been removed yet.
+func (m *Manager) RollbackActivation(previous Release) error {
+	if previous.Web == "" {
+		if err := os.Remove(filepath.Join(m.root, "active.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	} else if err := m.write("active.json", previous); err != nil {
+		return err
+	}
+	m.active.Store(&previous)
+	return nil
+}
+
+func (m *Manager) FinalizeActivation() { m.cleanup(m.Current()) }
 
 func (m *Manager) Failed() bool {
 	_, err := os.Stat(filepath.Join(m.root, "failed"))

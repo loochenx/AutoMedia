@@ -62,9 +62,23 @@ func TestPruneBackupsKeepsNewestSeven(t *testing.T) {
 	base := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)
 	for i := 0; i < 10; i++ {
 		name := BackupFilename(base.AddDate(0, 0, i))
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("ok"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("ok"), 0600); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.Link(filepath.Join(dir, name), backupOwnershipPath(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An old manually managed snapshot and arbitrary backup must survive.
+	unowned := []string{"core-archive.db", BackupFilename(base.AddDate(0, 0, -40)), BackupFilename(base.AddDate(0, 0, -30))}
+	for _, name := range unowned {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("foreign"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A marker pointing to another inode is not evidence of ownership.
+	if err := os.Link(filepath.Join(dir, unowned[0]), backupOwnershipPath(dir, unowned[2])); err != nil {
+		t.Fatal(err)
 	}
 
 	removed, err := PruneBackups(dir, "core-", 7)
@@ -73,5 +87,10 @@ func TestPruneBackupsKeepsNewestSeven(t *testing.T) {
 	}
 	if len(removed) != 3 {
 		t.Fatalf("removed %d files, want 3: %v", len(removed), removed)
+	}
+	for _, name := range unowned {
+		if b, e := os.ReadFile(filepath.Join(dir, name)); e != nil || string(b) != "foreign" {
+			t.Fatalf("foreign backup lost: %s %q %v", name, b, e)
+		}
 	}
 }

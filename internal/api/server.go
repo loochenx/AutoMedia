@@ -39,6 +39,9 @@ type Server struct {
 	clientMu                 sync.RWMutex
 	tmdbClient               *tmdb.Client
 	psClient                 *pansou.Client
+	panClient                *pan115.Client
+	driveProbeMu             sync.RWMutex
+	driveProbes              map[string]driveProbeState
 	tgUserClient             *telegram.UserClient
 	tgSyncMu                 sync.Mutex
 	tgEditMu                 sync.Mutex
@@ -99,12 +102,26 @@ func NewServer(lm *lifecycle.Manager, sse *SSEHub, panCoord *pan115.Coordinator,
 
 // AttachStore injects the v7 DualStore used by the v6.8 WebFrontend compatibility routes.
 func (s *Server) AttachStore(store *db.DualStore) {
+	s.AttachStoreDeferred(store)
+	s.ActivateStoreProjection()
+}
+
+// AttachStoreDeferred is used while a hot-update candidate is awaiting parent
+// authorization. It only binds the handles; even old unprojected commands
+// remain untouched until activation succeeds.
+func (s *Server) AttachStoreDeferred(store *db.DualStore) {
 	s.store = store
 	if s.v6 != nil {
 		s.v6.store = store
 	}
-	s.projectPlayerCommands(context.Background())
-	s.startPlayerProjection(store)
+}
+
+// ActivateStoreProjection starts exactly one store-lifetime business worker
+// and projects the already committed player declarations.
+func (s *Server) ActivateStoreProjection() {
+	if s.startPlayerProjection(s.store) {
+		s.projectPlayerCommands(context.Background())
+	}
 }
 
 // AttachOrchestrator wires the live v7 background orchestrator into API handlers.
@@ -129,6 +146,13 @@ func (s *Server) AttachOrchestrator(orch *orchestrator.Orchestrator) {
 func (s *Server) AttachClients(tc *tmdb.Client, ps *pansou.Client) {
 	s.tmdbClient = tc
 	s.psClient = ps
+}
+
+// AttachPan115Client wires the shared 115 client used by drive probes and read-only transfer observations.
+func (s *Server) AttachPan115Client(c *pan115.Client) {
+	s.clientMu.Lock()
+	s.panClient = c
+	s.clientMu.Unlock()
 }
 
 // AttachLogBuffer wires the in-memory structured log ring buffer into API handlers.

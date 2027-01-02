@@ -30,7 +30,7 @@ var version = "dev"
 var updateRoot = hotupdate.Root
 
 func main() {
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logger := slog.New(logbuf.NewTeeHandler(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}), nil))
 	slog.SetDefault(logger)
 
 	var updates *hotupdate.Manager
@@ -91,6 +91,11 @@ func main() {
 	if skipped := effective.BootstrapSkipped(); len(skipped) > 0 {
 		slog.Warn("legacy settings require review", "fields", skipped)
 	}
+	if updates != nil {
+		if proxyURL := effective.String("httpProxy"); proxyURL != "" {
+			updates.Transport = netroute.NewHTTP(proxyURL, netroute.DeploymentBypass(), 90*time.Second).Transport
+		}
+	}
 	services, err := buildRuntime(effective, os.Getenv("AUTOMEDIA_SHADOW_MODE"), netroute.DeploymentBypass(), strmKeyPath, func(reason string) {
 		slog.Warn("pan115 global risk circuit breaker tripped", "reason", reason)
 		sse.Publish("pan115.circuit", map[string]any{"open": true, "reason": reason})
@@ -100,9 +105,22 @@ func main() {
 		os.Exit(1)
 	}
 	logs := services.logs
-	logs.SetOnAdd(func(e logbuf.Entry) { sse.Publish("log.entry", e) })
+	logFilePath := filepath.Join(dataDir, "logs", "automedia.log")
+	fileSink, sinkErr := logbuf.NewRotatingFileSink(logFilePath, 10<<20, 5)
+	if sinkErr != nil {
+		slog.Warn("rotating log file unavailable", "path", logFilePath, "error", sinkErr)
+	} else {
+		lm.Register("log_file", fileSink.Close)
+	}
+	logs.SetOnAdd(func(e logbuf.Entry) {
+		if fileSink != nil {
+			_ = fileSink.Write(e)
+		}
+		sse.Publish("log.entry", e)
+	})
+	baseHandler := slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})
+	slog.SetDefault(slog.New(logbuf.NewTeeHandler(baseHandler, logs)))
 	jc := jobcenter.New(jobcenter.DefaultConfig())
-	jc.Start(2, 2)
 	orch := services.orchestrator(dualStore, jc, sse)
 	playbackProxy := services.playback
 
@@ -114,9 +132,10 @@ func main() {
 
 	apiServer := api.NewServer(lm, sse, services.coord, webDist, version)
 	apiServer.AttachSettings(configStore, effective)
-	apiServer.AttachStore(dualStore)
+	apiServer.AttachStoreDeferred(dualStore)
 	apiServer.AttachUpdates(updates)
 	apiServer.AttachClients(services.tmdb, services.pansou)
+	apiServer.AttachPan115Client(services.pan)
 	apiServer.AttachAssetGrantRuntime(services.delivery.AccountBinding, services.delivery.DriveID, strmKeyPath, services.pan)
 	apiServer.AttachLogBuffer(logs)
 	apiServer.MountPlaybackProxy(playbackProxy)
@@ -178,15 +197,70 @@ func main() {
 			}
 		}
 	}
-	if err := orch.RecoverInterrupted(context.Background()); err != nil {
-		slog.Error("cannot reconcile interrupted transfers", "error", err)
+	recoverInterrupted := func() error {
+		if services.shadow {
+			return nil
+		}
+		return orch.RecoverInterrupted(context.Background())
+	}
+	var recoveryErr error
+	if mode == "--candidate" {
+		recoveryErr = hotupdate.AwaitCommitAndRecover(recoverInterrupted)
+	} else {
+		recoveryErr = recoverInterrupted()
+	}
+	if recoveryErr != nil {
+		slog.Error("cannot reconcile interrupted transfers", "error", recoveryErr)
 		os.Exit(1)
 	}
-	if mode == "--candidate" && hotupdate.AwaitCommit() != nil {
-		os.Exit(1)
+	jc.Start(2, 2)
+	if !services.shadow {
+		apiServer.ActivateStoreProjection()
 	}
 	apiServer.AttachOrchestrator(orch)
 	orch.Start()
+
+	if !services.shadow {
+		maintCtx, maintCancel := context.WithCancel(context.Background())
+		maintDone := make(chan struct{})
+		go func() {
+			defer close(maintDone)
+			timer := time.NewTimer(5 * time.Minute)
+			defer timer.Stop()
+			for {
+				select {
+				case <-maintCtx.Done():
+					return
+				case <-timer.C:
+					runCtx, cancel := context.WithTimeout(maintCtx, 5*time.Minute)
+					report, mErr := dualStore.RunMaintenance(runCtx, filepath.Join(dataDir, "backups"), time.Now(), 7, 0, 0)
+					if mErr != nil {
+						slog.Warn("database maintenance finished with errors", "error", mErr)
+					} else {
+						slog.Info("database maintenance completed", "backup", report.BackupPath, "pruned_jobs", report.Prune.PrunedJobs, "expired_sessions", report.Prune.ExpiredSessions)
+					}
+					if !services.shadow {
+						if removed, cErr := orch.CleanOrphanTempDirs(runCtx, 24*time.Hour); cErr != nil {
+							slog.Warn("orphan temp dir cleanup failed", "error", cErr)
+						} else if removed > 0 {
+							slog.Info("orphan temp dirs cleaned", "count", removed)
+						}
+					}
+					cancel()
+					timer.Reset(24 * time.Hour)
+				}
+			}
+		}()
+		lm.Register("maintenance", func(ctx context.Context) error {
+			maintCancel()
+			select {
+			case <-maintDone:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}
 	httpSrv := &http.Server{
 		Addr:              addr,
 		Handler:           apiServer.Handler(),

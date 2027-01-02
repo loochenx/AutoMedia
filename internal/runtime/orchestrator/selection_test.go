@@ -175,3 +175,40 @@ func TestSelectionAttemptLimitAndAccountStops(t *testing.T) {
 		})
 	}
 }
+
+func TestUnprovenPackRemainsVisibleWithoutAutoTransfer(t *testing.T) {
+	for _, includeProven := range []bool{false, true} {
+		t.Run(fmt.Sprint(includeProven), func(t *testing.T) {
+			old, f := setupDelivery(t)
+			addEpisode(t, old)
+			const pack = "code115://unproven-pack"
+			const single = "code115://verified-coordinate"
+			hits := []map[string]string{{"url": pack, "note": "测试剧 2160p HEVC 全集", "source": "tg_demo"}}
+			if includeProven {
+				hits = append(hits, map[string]string{"url": single, "note": "测试剧 S01E01 720p AVC", "source": "rss_demo"})
+			}
+			ps := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"merged_by_type": map[string]any{"115": hits}}})
+			}))
+			defer ps.Close()
+			o := New(old.store, old.jc, pansou.NewClient(pansou.Config{BaseURL: ps.URL}), old.events, old.cfg)
+			o.SetDelivery(old.getDelivery())
+			if err := o.runReconcile(context.Background(), "audit", "sub", jobcenter.LaneUnattended, "scheduled", orderScope{}); err != nil {
+				t.Fatal(err)
+			}
+			var n int
+			if err := o.store.Runtime.ReadDB().QueryRow("SELECT count(*) FROM discovered_resource WHERE share_url=? AND matched=0", pack).Scan(&n); err != nil || n != 1 {
+				t.Fatalf("unproven pack catalog persistence: %d %v", n, err)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if includeProven {
+				if !slices.Equal(f.acquiredURLs, []string{single}) {
+					t.Fatalf("wrong candidate priority: %v", f.acquiredURLs)
+				}
+			} else if len(f.acquiredURLs) != 0 || len(f.ensuredDirs) != 0 {
+				t.Fatalf("unproven pack was submitted: %v", f.acquiredURLs)
+			}
+		})
+	}
+}

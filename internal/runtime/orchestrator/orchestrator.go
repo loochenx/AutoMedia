@@ -115,6 +115,14 @@ func (o *Orchestrator) IsShadowMode() bool {
 	return o.cfg.ShadowMode
 }
 
+// JobCenterStats returns live lane utilization from the underlying JobCenter.
+func (o *Orchestrator) JobCenterStats() (jobcenter.CenterStats, bool) {
+	if o == nil || o.jc == nil {
+		return jobcenter.CenterStats{}, false
+	}
+	return o.jc.Stats(), true
+}
+
 func (o *Orchestrator) log(level, category, message string) {
 	o.mu.Lock()
 	b := o.logs
@@ -512,16 +520,16 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 			return err
 		}
 	}
-	var workID, title, mediaType, subStatus, qualityPolicyJSON, sourcePolicyJSON string
+	var workID, title, originalTitle, mediaType, subStatus, qualityPolicyJSON, sourcePolicyJSON string
 	var tmdbID int
 	var year, seasonNum sql.NullInt64
 	err := o.store.Core.ReadDB().QueryRowContext(ctx, `
-		SELECT s.work_id, w.title, w.media_type, w.primary_tmdb_id, w.year,
+		SELECT s.work_id, w.title, COALESCE(w.original_title, ''), w.media_type, w.primary_tmdb_id, w.year,
 		       s.status, s.season_number, COALESCE(s.quality_policy_json, ''), COALESCE(s.source_pref_json,'')
 		FROM subscription s
 		JOIN media_work w ON w.id = s.work_id
 		WHERE s.id = ?
-	`, subID).Scan(&workID, &title, &mediaType, &tmdbID, &year, &subStatus, &seasonNum, &qualityPolicyJSON, &sourcePolicyJSON)
+	`, subID).Scan(&workID, &title, &originalTitle, &mediaType, &tmdbID, &year, &subStatus, &seasonNum, &qualityPolicyJSON, &sourcePolicyJSON)
 	if err != nil {
 		_ = o.markJobStatus(ctx, jobID, "failed", "subscription not found: "+err.Error(), nil)
 		return err
@@ -584,7 +592,7 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 	epRows, err := o.store.Core.ReadDB().QueryContext(ctx, `
     SELECT e.id, CASE WHEN EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='active') THEN 'active'
       WHEN EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='unverified') THEN 'unverified' ELSE 'missing' END,
-      COALESCE(`+pipeline.ValidAirDateSQL+` AND e.air_date<=? AND NOT `+pipeline.HistoricalHoldSQL+`,0)
+      COALESCE(`+pipeline.EligibleAirDateSQL+` AND NOT `+pipeline.HistoricalHoldSQL+`,0)
     FROM media_episode e JOIN subscription s ON s.work_id=e.work_id AND s.id=? AND s.status='active'
     JOIN media_work w ON w.id=e.work_id
     WHERE e.work_id=? AND (w.media_type='movie' OR (`+pipeline.MatchesScopeSQL+`))
@@ -669,14 +677,22 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 	var sourceResults []sourceRead
 	sampleHits := make([]string, 0, 3)
 	matchedResources := make([]pansou.ResourceHit, 0)
-	packResources := make([]pansou.ResourceHit, 0)
+	wantedSet := make(map[string]bool, len(planned))
+	for _, ep := range planned {
+		wantedSet[ep.CanonicalEpisodeID] = true
+	}
 	workCtx := identity.WorkContext{
 		WorkID:        workID,
 		PrimaryTMDBID: tmdbID,
 		Title:         title,
+		OriginalTitle: originalTitle,
 		MediaType:     mediaType,
 		Year:          int(year.Int64),
-		Siblings:      o.loadBlockedSiblings(ctx, workID),
+	}
+	if err := o.loadWorkIdentityContext(ctx, &workCtx); err != nil {
+		releaseReason = "剧集身份依据读取失败，未检索或提交转存"
+		_ = o.markJobStatus(ctx, jobID, "failed", releaseReason, nil)
+		return fmt.Errorf("%s: %w", releaseReason, err)
 	}
 	if scope.selected != nil {
 		matchedResources = append(matchedResources, *scope.selected)
@@ -745,15 +761,15 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 				blocked := strings.HasPrefix(res.Reason, "blocked_sibling") || res.Reason == "conflicting_source_identity"
 				if !dead {
 					if res.Matched {
-						matchedHits++
-						matchedResources = append(matchedResources, h)
-						if len(sampleHits) < 3 {
-							sampleHits = append(sampleHits, fmt.Sprintf("[%s] %s（%s）", h.Source, h.Title, pref.explain(h)))
+						if len(wantedSet) == 0 || wantedSet[res.CanonicalEpisodeID] {
+							matchedHits++
+							matchedResources = append(matchedResources, h)
+							if len(sampleHits) < 3 {
+								sampleHits = append(sampleHits, fmt.Sprintf("[%s] %s（%s）", h.Source, h.Title, pref.explain(h)))
+							}
 						}
 					} else if blocked {
 						blockedHits++
-					} else if res.Reason == "episode_not_found" && isPan115ShareLink(h.Link, h.LinkType) {
-						packResources = append(packResources, h)
 					}
 				}
 				cov := ""
@@ -788,7 +804,10 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 	}
 
 	// 4. Production write-side auto-chase loop (skipped in shadow mode and on read-only prewarm).
-	chaseCandidates := append(matchedResources, packResources...)
+	// A same-title result without a proven coordinate is still searchable in
+	// the catalog, but is not proof of a season pack. Never auto-submit it.
+	chaseCandidates := matchedResources
+
 	if chaseErr == nil && !o.cfg.ShadowMode && triggerSource != "prewarm" && len(planned) > 0 && len(chaseCandidates) > 0 {
 		o.sourceMu.Lock()
 		if *o.sourceProtectionFailed {
@@ -966,30 +985,135 @@ func (o *Orchestrator) persistDiscoveredResources(ctx context.Context, workID, w
 	})
 }
 
-func (o *Orchestrator) loadBlockedSiblings(ctx context.Context, workID string) []identity.SiblingEntry {
-	out := make([]identity.SiblingEntry, 0)
-	rows, err := o.store.Core.ReadDB().QueryContext(ctx,
-		`SELECT sibling_tmdb_id, title, marker FROM tmdb_sibling WHERE owner_work_id = ? AND role = 'blocked'`, workID,
-	)
+// loadWorkIdentityContext takes one consistent local read snapshot. A missing
+// table, malformed row or cancelled query must not drop safeguards silently.
+func (o *Orchestrator) loadWorkIdentityContext(ctx context.Context, w *identity.WorkContext) error {
+	if o == nil || o.store == nil || o.store.Core == nil || w == nil || w.WorkID == "" {
+		return errors.New("work identity context unavailable")
+	}
+	tx, err := o.store.Core.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return out
+		return err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var tid int
-		var title, marker string
-		if rows.Scan(&tid, &title, &marker) == nil {
-			out = append(out, identity.SiblingEntry{
-				SiblingTMDBID: tid,
-				Title:         title,
-				Marker:        marker,
-				Role:          identity.SiblingBlocked,
-			})
-		}
+	defer tx.Rollback()
+	next := *w
+	if err := LoadWorkIdentityContextTx(ctx, tx, &next); err != nil {
+		return err
 	}
-	return out
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	*w = next
+	return nil
 }
 
+// LoadWorkIdentityContextTx loads all resolver evidence in the caller's local
+// SQLite snapshot. The API uses the same path as automatic acquisition.
+func LoadWorkIdentityContextTx(ctx context.Context, tx *sql.Tx, w *identity.WorkContext) error {
+	if tx == nil || w == nil || w.WorkID == "" {
+		return errors.New("work identity context unavailable")
+	}
+	// Build separately; callers never see fragments from failed snapshots.
+	next := *w
+	next.Siblings = []identity.SiblingEntry{}
+	next.Anchors = []identity.ExternalAnchor{}
+	next.Segments = []identity.NumberingSegment{}
+	next.Redirects = map[string]string{}
+	next.RedirectCoordinates = map[string]identity.EpisodeCoord{}
+	read := func(q string, scan func(*sql.Rows) error) error {
+		rows, err := tx.QueryContext(ctx, q, w.WorkID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			if err := scan(rows); err != nil {
+				return err
+			}
+		}
+		return rows.Err()
+	}
+	if err := read(`SELECT sibling_tmdb_id,title,marker FROM tmdb_sibling WHERE owner_work_id=? AND role='blocked' ORDER BY sibling_tmdb_id,id`, func(rows *sql.Rows) error {
+		var sib identity.SiblingEntry
+		if err := rows.Scan(&sib.SiblingTMDBID, &sib.Title, &sib.Marker); err != nil {
+			return err
+		}
+		sib.Role = identity.SiblingBlocked
+		next.Siblings = append(next.Siblings, sib)
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := read(`SELECT id,primary_work_id,provider,external_id,COALESCE(title,''),COALESCE(aliases_json,'[]'),COALESCE(first_air_date,''),episode_count,mapped_season FROM work_external_anchor WHERE primary_work_id=? AND state='active' ORDER BY id`, func(rows *sql.Rows) error {
+		var a identity.ExternalAnchor
+		var provider, aliases string
+		var count, season sql.NullInt64
+		if err := rows.Scan(&a.ID, &a.PrimaryWorkID, &provider, &a.ExternalID, &a.Title, &aliases, &a.FirstAirDate, &count, &season); err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(aliases), &a.Aliases); err != nil {
+			return fmt.Errorf("invalid anchor aliases: %w", err)
+		}
+		a.Provider = identity.AnchorProvider(provider)
+		if count.Valid {
+			v := int(count.Int64)
+			a.EpisodeCount = &v
+		}
+		if season.Valid {
+			v := int(season.Int64)
+			a.MappedSeason = &v
+		}
+		a.Active = true
+		next.Anchors = append(next.Anchors, a)
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := read(`SELECT id,work_id,source_origin,source_season,source_ep_start,source_ep_end,target_season,target_ep_start FROM numbering_segment_rule WHERE work_id=? AND state='active' ORDER BY id`, func(rows *sql.Rows) error {
+		var seg identity.NumberingSegment
+		var sourceSeason sql.NullInt64
+		if err := rows.Scan(&seg.ID, &seg.WorkID, &seg.SourceOrigin, &sourceSeason, &seg.SourceEpStart, &seg.SourceEpEnd, &seg.TargetSeason, &seg.TargetEpStart); err != nil {
+			return err
+		}
+		if sourceSeason.Valid {
+			v := int(sourceSeason.Int64)
+			seg.SourceSeason = &v
+		}
+		seg.Active = true
+		next.Segments = append(next.Segments, seg)
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := read(`SELECT r.alias_provider,r.alias_external_id,r.alias_season,r.alias_episode,r.canonical_episode_id,e.work_id,e.season_number,e.episode_number FROM episode_redirect r JOIN work_external_anchor a ON a.id=r.anchor_id JOIN media_episode e ON e.id=r.canonical_episode_id WHERE a.primary_work_id=? AND a.state='active' AND r.state='active'`, func(rows *sql.Rows) error {
+		var provider, external, target, targetWork string
+		var season, ep int
+		var actual identity.EpisodeCoord
+		if err := rows.Scan(&provider, &external, &season, &ep, &target, &targetWork, &actual.Season, &actual.Episode); err != nil {
+			return err
+		}
+		if provider == string(identity.ProviderTMDBAlias) {
+			provider = w.MediaType
+			if provider == "" {
+				provider = "tv"
+			}
+		}
+		key := identity.CanonicalEpisodeID(provider+":"+external, identity.EpisodeCoord{Season: season, Episode: ep})
+		if old, ok := next.Redirects[key]; ok && old != target {
+			return errors.New("conflicting episode redirect evidence")
+		}
+		if targetWork != w.WorkID {
+			return errors.New("episode redirect crosses work identity")
+		}
+		next.Redirects[key] = target
+		next.RedirectCoordinates[target] = actual
+		return nil
+	}); err != nil {
+		return err
+	}
+	*w = next
+	return nil
+}
 func (o *Orchestrator) markJobStatus(ctx context.Context, jobID, status, lastErr string, summary any) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 	return o.store.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {

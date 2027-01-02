@@ -81,7 +81,7 @@ export function UpgradeRunDetail({
         result.state === "preview" &&
         !result.rule_id &&
         result.policy?.kind === "tv" &&
-        result.items.length > 1 && (
+        result.items.filter(i=>!i.stale && ["search","review"].includes(i.state)).length > 1 && (
           <UpgradeBatchAcquisition
             key={result.id}
             run={result.id}
@@ -102,7 +102,7 @@ export function UpgradeRunDetail({
           !i.stale &&
           i.state === "review";
         const decisionId = "upgrade:" + i.id;
-        if (canonical && result.state === "preview" && !i.stale && i.state === "review" && !isAcquiring && params.get("pending") !== decisionId) {
+        if (canonical && i.cancellablePlanVersion == null && result.state === "preview" && !i.stale && i.state === "review" && !isAcquiring && params.get("pending") !== decisionId) {
           return (
             <div className="upgrade-row" key={i.id} id={"upgrade-item-" + i.id} tabIndex={-1}>
               <span>
@@ -136,7 +136,7 @@ export function UpgradeRunDetail({
                       </li>
                     ))}
                   </ul>
-                  {result.trackInspectionEnabled && result.state === "preview" && !i.stale && (
+                  {result.trackInspectionEnabled && result.state === "preview" && !i.stale && ["search","review"].includes(i.state) && (
                     <UpgradeTrackCheck
                       key={result.id + ":" + i.id}
                       run={result.id}
@@ -231,7 +231,7 @@ export function UpgradeRunDetail({
                     title: "取消尚未执行的换版",
                     message: "保留原版和候选文件。已经开始的操作不能取消。",
                     confirmLabel: "取消换版",
-                    onConfirm: () => onSend("organize-plans/" + i.id + "/cancel", upgradeCommand(i.cancellablePlanVersion || 0)),
+                    onConfirm: () => onSend("organize-plans/" + i.id + "/cancel", { ...upgradeCommand(i.cancellablePlanVersion || 0), runId: result.id }),
                   });
                 }}
               >

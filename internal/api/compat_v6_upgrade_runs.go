@@ -212,6 +212,11 @@ func isUpgradeItemStale(item map[string]any) bool {
 	}
 }
 
+func isUpgradePreviewItem(item map[string]any) bool {
+	state, _ := item["state"].(string)
+	return !isUpgradeItemStale(item) && (state == "review" || state == "search")
+}
+
 func (s *Server) queryCatalogCandidatesForWork(ctx context.Context, workID string) []discoveredCatalogCandidate {
 	out := make([]discoveredCatalogCandidate, 0)
 	if s.store == nil || s.store.Runtime == nil || strings.TrimSpace(workID) == "" {
@@ -344,7 +349,7 @@ func (s *Server) handleV6UpgradeItemCatalogCandidates(w http.ResponseWriter, r *
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "洗版处理项不存在"})
 		return
 	}
-	if run.State != "preview" || isUpgradeItemStale(item) {
+	if run.State != "preview" || !isUpgradePreviewItem(item) {
 		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "计划或文件状态已变化，请重新预览"})
 		return
 	}
@@ -391,7 +396,7 @@ func (s *Server) handleV6UpgradeItemAcquisitionPreview(w http.ResponseWriter, r 
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "洗版处理项不存在"})
 		return
 	}
-	if run.State != "preview" || isUpgradeItemStale(item) {
+	if run.State != "preview" || !isUpgradePreviewItem(item) {
 		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "计划或文件状态已变化，请重新预览"})
 		return
 	}
@@ -404,8 +409,8 @@ func (s *Server) handleV6UpgradeItemAcquisitionPreview(w http.ResponseWriter, r 
 	var blocked int
 	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `
 		SELECT title, share_url, access_code, `+resourcehealth.StateExpr+`, blocked
-		FROM discovered_resource WHERE id = ?
-	`, req.ResourceID).Scan(&title, &shareURL, &accessCode, &linkState, &blocked)
+		FROM discovered_resource WHERE id = ? AND work_id=?
+	`, req.ResourceID, upgradeRunWorkID(run)).Scan(&title, &shareURL, &accessCode, &linkState, &blocked)
 	if err != nil {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "候选资源不存在"})
 		return
@@ -520,7 +525,7 @@ func (s *Server) handleV6UpgradeAcquisitionGroups(w http.ResponseWriter, r *http
 
 	eligibleCount := 0
 	for _, it := range run.Items {
-		if !isUpgradeItemStale(it) {
+		if isUpgradePreviewItem(it) {
 			eligibleCount++
 		}
 	}
@@ -588,7 +593,7 @@ func (s *Server) handleV6UpgradeAcquisitionGroupPreview(w http.ResponseWriter, r
 
 	rows := make([]upgradeAcqGroupTicketRow, 0, len(run.Items))
 	for _, it := range run.Items {
-		if isUpgradeItemStale(it) {
+		if !isUpgradePreviewItem(it) {
 			continue
 		}
 		iid, _ := it["id"].(string)
@@ -603,7 +608,7 @@ func (s *Server) handleV6UpgradeAcquisitionGroupPreview(w http.ResponseWriter, r
 			Size:   0,
 		})
 	}
-	if len(rows) == 0 {
+	if len(rows) < 2 {
 		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "没有可合并获取的有效分集"})
 		return
 	}
@@ -669,58 +674,7 @@ func (s *Server) handleV6UpgradeItemInspectTracks(w http.ResponseWriter, r *http
 
 // 9. POST /api/v1/upgrade-runs/{key}/cancel
 func (s *Server) handleV6UpgradeRunCancel(w http.ResponseWriter, r *http.Request) {
-	runID := strings.TrimSpace(r.PathValue("key"))
-	var req struct {
-		OperationID string `json:"operationId"`
-		Version     int    `json:"version"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "取消参数无效"})
-		return
-	}
-
-	if req.OperationID != "" {
-		if existing, ok := s.loadUpgradeRunOp(r.Context(), runID, "cancel", req.OperationID); ok {
-			WriteJSON(w, http.StatusOK, map[string]any{
-				"id":      runID,
-				"version": existing.Version,
-			})
-			return
-		}
-	}
-
-	run, ok := s.loadUpgradeRunByID(r.Context(), runID)
-	if !ok {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "洗版计划不存在"})
-		return
-	}
-	if run.State != "preview" || (req.Version > 0 && req.Version != run.Version) {
-		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "洗版计划状态或版本已变化，无法取消"})
-		return
-	}
-
-	now := time.Now().UTC().Format(time.RFC3339)
-	run.State = "cancelled"
-	run.Version++
-	run.UpdatedAt = now
-	if err := s.saveUpgradeRun(r.Context(), run, "cancelled"); err != nil {
-		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
-		return
-	}
-	if req.OperationID != "" {
-		_ = s.saveUpgradeRunOp(r.Context(), persistedUpgradeRunOp{
-			OperationID: req.OperationID,
-			RunID:       run.ID,
-			Verb:        "cancel",
-			Version:     run.Version,
-			CreatedAt:   now,
-		})
-	}
-	s.logEvent("info", "upgrade", fmt.Sprintf("取消洗版计划 %s（v%d）", run.ID, run.Version))
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"id":      run.ID,
-		"version": run.Version,
-	})
+	s.cancelOrganizePlan(w, r, true)
 }
 
 // 10. POST /api/v1/upgrade-runs/{key}/confirm
